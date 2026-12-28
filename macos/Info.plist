@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>Cloudy</string>
+  <key>CFBundleIdentifier</key><string>app.cloudy.workers</string>
+  <key>CFBundleName</key><string>Cloudy</string>
+  <key>CFBundleDisplayName</key><string>Cloudy</string>
+  <key>CFBundleIconFile</key><string>Cloudy</string>
+  <key>CFBundleVersion</key><string>2</string>
+  <key>CFBundleShortVersionString</key><string>1.1.0</string>
+  <key>SUFeedURL</key><string>https://github.com/rezaularif/Cloudy/releases/latest/download/appcast.xml</string>
+  <key>SUPublicEDKey</key><string>zkGM8swuMPD1TSo66oFQbB2qKHq8HETSRqzdZs54jk0=</string>
+  <key>SUEnableAutomaticChecks</key><true/>
+  <key>SUAutomaticallyUpdate</key><true/>
+  <key>SUScheduledCheckInterval</key><integer>14400</integer>
+  <key>SURequireSignedFeed</key><true/>
+  <key>SUSignedFeedFailureExpirationInterval</key><integer>0</integer>
+  <key>SURequireFeedBundleIdentifier</key><true/>
+  <key>SUVerifyUpdateBeforeExtraction</key><true/>
+  <key>SUEnableSystemProfiling</key><false/>
+  <key>SUShowReleaseNotes</key><false/>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>LSMinimumSystemVersion</key><string>15.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+</dict>
+</plist>

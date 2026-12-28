@@ -1,0 +1,164 @@
+namespace cloudy
+
+@derive(std.Json)
+struct Profile {
+    account: str = ""
+    paid: bool = false
+    day: u8 = 1
+    refresh: i32 = 1
+    display: i32 = 1
+    watch: bool = false
+    appearance: i32 = 0
+}
+
+fn valid_account(id: str) -> bool {
+    if id.len() != 32 { return false }
+    for i in 0..id.len() {
+        if !std.text.is_ascii_hexdigit(id.byte(i)) { return false }
+    }
+    true
+}
+
+fn valid_profile(p: Profile) -> bool {
+    valid_account(p.account) && p.day >= 1 && p.day <= 31 &&
+        p.refresh >= 0 && p.refresh <= 3 && p.display >= 0 && p.display <= 3 && p.appearance >= 0 && p.appearance <= 2
+}
+
+@derive(Copy)
+struct Period { start: i64, end: i64 }
+
+fn timestamp(t: i64) -> std.time.Timestamp {
+    .{ ns: t * 1000000000 }
+}
+
+fn iso(t: i64) -> str { std.time.format_rfc3339(timestamp(t)) }
+
+fn date_label(t: i64) -> str {
+    let d = std.time.utc(timestamp(t)).date
+    "${std.time.month_short(d.month)} ${d.day.to_u64()}"
+}
+
+// Clamp independently in each month. A Feb 28 reset must not move a
+// subscription anchored on Jan 31 to Mar 28.
+priv fn anchor(d: std.time.Date, day: u8) -> i64 {
+    let last = std.time.days_in_month(d.year, d.month)
+    let at = std.time.Day(std.num.clamp<u8>(day, 1, last))
+    std.time.days_from_civil(std.time.Date { day: at, ..d }) * 86400
+}
+
+fn period(p: Profile, now: i64) -> Period {
+    let today = std.time.utc(timestamp(now)).date
+    if !p.paid {
+        let start = std.time.days_from_civil(today) * 86400
+        return .{ start, end: start + 86400 }
+    }
+    let current = anchor(today, p.day)
+    if now < current {
+        .{ start: anchor(std.time.add_months(today, -1), p.day), end: current }
+    } else {
+        .{ start: current, end: anchor(std.time.add_months(today, 1), p.day) }
+    }
+}
+
+// Indices follow the Activity segmented control on both dashboards.
+const HALF_HOUR: i32 = 0
+const ONE_HOUR: i32 = 1
+const ONE_DAY: i32 = 2
+const ONE_WEEK: i32 = 3
+
+fn interval(index: i32) -> i64 {
+    match index { 0 => 1800, 1 => 3600, 3 => 604800, _ => 86400 }
+}
+
+fn bucket(index: i32) -> i64 {
+    match index { 0 | 1 => 60, 3 => 3600, _ => 900 }
+}
+
+struct Metrics {
+    requests: f64 = 0.0
+    errors: f64 = 0.0
+    subrequests: f64 = 0.0
+    cpu: f64 = 0.0
+    p50: f64 = 0.0
+    p99: f64 = 0.0
+    wall50: f64 = 0.0
+    wall99: f64 = 0.0
+    bytes: f64 = 0.0
+    disconnects: f64 = 0.0
+}
+
+struct Worker {
+    name: str
+    stats: Metrics
+    recent: f64 = -1.0
+    spark: Vec<f64> = []
+}
+struct Category { name: str, requests: f64 }
+struct Snapshot {
+    triggers: Vec<Category> = []
+    outcomes: Vec<Category> = []
+    codes: Vec<Category> = []
+    now: i64 = 0
+    range: i32 = ONE_DAY
+    worker: str = ""
+    usage: Metrics = Metrics {}
+    stats: Metrics = Metrics {}
+    workers: Vec<Worker> = []
+    points: Vec<f64> = []
+    recent: f64 = -1.0
+    detailed: bool = true
+    has_cpu: bool = true
+}
+
+fn request_limit(paid: bool) -> f64 {
+    if paid { 10000000.0 } else { 100000.0 }
+}
+
+const CPU_LIMIT: f64 = 30000000.0
+
+fn excess(used: f64, included: f64) -> f64 {
+    if used > included { used - included } else { 0.0 }
+}
+
+fn overage(m: Metrics) -> f64 {
+    (excess(m.requests, request_limit(true)) * 0.30 + excess(m.cpu, CPU_LIMIT) * 0.02) / 1000000.0
+}
+
+fn fixed(x: f64, digits: u64) -> str { std.text.fmt_f64_fixed(x, digits) }
+
+fn compact(x: f64) -> str {
+    let (div, suffix): (f64, str) = if x >= 1000000000.0 { (1000000000.0, "B") }
+        else if x >= 1000000.0 { (1000000.0, "M") }
+        else if x >= 1000.0 { (1000.0, "K") }
+        else { return fixed(x, 0) }
+    let out = ""
+    std.text.push_f64_trimmed(mut out, x / div, 1)
+    out.push(suffix)
+    out
+}
+
+fn grouped(x: f64) -> str {
+    let s = fixed(x, 0)
+    let out = ""
+    for i in 0..s.len() {
+        if i > 0 && (s.len() - i) % 3 == 0 { out.push(",") }
+        out.push(s[i..i+1])
+    }
+    out
+}
+
+fn percent(x: f64, total: f64) -> str {
+    if total <= 0.0 { return "—" }
+    let pct = x * 100.0 / total
+    if pct > 0.0 && pct < 0.01 { return "<0.01%" }
+    let out = ""
+    std.text.push_f64_trimmed(mut out, pct, 2)
+    out.push("%")
+    out
+}
+
+fn ms(value: f64, count: f64) -> str {
+    if count == 0.0 { return "—" }
+    if value > 0.0 && value < 0.01 { return "<0.01 ms" }
+    "${fixed(value, 2)} ms"
+}

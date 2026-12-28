@@ -1,0 +1,108 @@
+namespace cloudy
+
+fn test_query() -> Query {
+    .{ profile: Profile { account: "0123456789abcdef0123456789abcdef" },
+       now: unix("2026-04-02T18:00:00Z"), worker: "", range: ONE_DAY }
+}
+
+test "parse sampled analytics, preserve sparse chart and sort Workers" {
+    let raw = r#"{"errors":null,"data":{"viewer":{"accounts":[{
+      "codes":[{"dimensions":{"httpResponseStatus":200},"sum":{"requests":9920}},{"dimensions":{"httpResponseStatus":0},"sum":{"requests":80}}],
+      "events":[{"dimensions":{"eventType":"fetch","status":"success"},"sum":{"requests":9915}},{"dimensions":{"eventType":"scheduled","status":"success"},"sum":{"requests":80}},{"dimensions":{"eventType":"fetch","status":"exception"},"sum":{"requests":5}}],
+      "usage0":[{"sum":{"requests":8200,"cpuTimeUs":3400000}}],
+      "total":[{"sum":{"requests":10000,"errors":5,"subrequests":5400,"cpuTimeUs":13002500,"clientDisconnects":3,"responseBodySize":4288500},
+                "quantiles":{"cpuTimeP50":725.1,"cpuTimeP99":2530,"wallTimeP50":5500,"wallTimeP99":58622}}],
+      "scripts":[{"dimensions":{"scriptName":"images"},"sum":{"requests":4000,"errors":1}},
+                 {"dimensions":{"scriptName":"gateway"},"sum":{"requests":6000,"errors":4}}],
+      "trend":[{"dimensions":{"slot":"2026-04-01T18:00:00Z"},"sum":{"requests":27}}]
+    }]}}}"#
+    let s = parse(test_query(), raw)?
+    assert s.stats.requests == 10000.0 && s.usage.requests == 8200.0
+    assert s.usage.cpu == 3400.0 && s.stats.cpu == 13002.5
+    assert s.stats.p99 == 2.53 && s.stats.wall50 == 5.5
+    assert s.workers[0].name == "gateway" && s.workers[1].stats.errors == 1.0
+    assert s.triggers[0].requests == 9920.0 && s.outcomes[0].requests == 9995.0
+    assert s.codes[1].name == "No HTTP status"
+    assert s.points[0] == 27.0 && s.points[1] == 0.0
+}
+
+test "empty analytics are distinct from inaccessible or incomplete responses" {
+    let q = test_query()
+    let empty = parse(q, r#"{"data":{"viewer":{"accounts":[{"total":[],"scripts":[],"trend":[],"usage0":[],"events":[],"codes":[]}]}}}"#)?
+    assert empty.stats.requests == 0.0
+    assert empty.workers.is_empty()
+    assert (try parse(q, r#"{"data":{"viewer":{"accounts":[]}}}"#)) is .Err(.Access)
+    assert (try parse(q, r#"{"errors":[{"message":"unknown field cpuTimeUs"}]}"#)) is .Err(.Fields)
+    assert (try parse(q, r#"{"errors":[{"message":"invalid token"}]}"#)) is .Err(.Access)
+    assert (try parse(q, r#"{"data":{"viewer":{"accounts":[{}]}}}"#)) is .Err(.Invalid)
+    assert (try parse(q, "not json")) is .Err(.Invalid)
+}
+
+test "time ranges never restrict account quota and Worker names stay strings" {
+    let q = test_query()
+    q.worker = "a\"} invalid"
+    q.profile.paid = true
+    q.now = unix("2026-03-31T23:59:59Z")
+    let payload = std.json.decode<Payload>(request(q))?
+    assert payload.query.starts_with("query Cloudy")
+    assert !payload.query.contains("mutation")
+    assert !payload.query.contains("scripts:")
+    assert payload.query.contains("usage4:")
+    assert payload.query.contains(r#"scriptName: "a\"} invalid""#)
+    assert payload.query.split("scriptName:").len() == 5
+}
+
+test "sum all period chunks and support accounts with basic fields only" {
+    let q = test_query()
+    q.profile.paid = true
+    q.now = unix("2026-04-15T12:00:00Z")
+    q.level = 2
+    let raw = r#"{"data":{"viewer":{"accounts":[{"total":[],"scripts":[],"trend":[],
+      "usage0":[{"sum":{"requests":9}}],"usage1":[],"usage2":[{"sum":{"requests":14}}]}]}}}"#
+    let s = parse(q, raw)?
+    assert !s.has_cpu && !s.detailed && s.usage.requests == 23.0
+    assert !request(q).contains("cpuTimeUs")
+}
+
+test "recent counts and UTC minute bins stay attached after sorting" {
+    let q = test_query()
+    let raw = r#"{"data":{"viewer":{"accounts":[{"total":[],"trend":[],"usage0":[],"events":[],"codes":[],
+      "scripts":[{"dimensions":{"scriptName":"small"},"sum":{"requests":7,"errors":0}},
+                 {"dimensions":{"scriptName":"large"},"sum":{"requests":100,"errors":1}}],
+      "recent":[{"dimensions":{"scriptName":"large"},"sum":{"requests":9}}],
+      "pulse":[{"dimensions":{"scriptName":"large","slot":"2026-04-02T17:45:00Z"},"sum":{"requests":4}},
+               {"dimensions":{"scriptName":"large","slot":"2026-04-02T17:59:00Z"},"sum":{"requests":7}}]
+    }]}}}"#
+    let s = parse(q, raw)?
+    assert s.recent == 9.0 && s.workers[0].recent == 9.0
+    assert s.workers[0].spark.len() == 15 && s.workers[0].spark[0] == 4.0 && s.workers[0].spark[14] == 7.0
+    assert s.workers[1].spark.is_empty()
+    assert request(q).contains("pulse:")
+    q.profile.paid = true
+    q.now = unix("2026-03-31T23:59:59Z")
+    assert request(q).split("workersInvocationsAdaptive").len() <= 11
+    assert request(q).contains("usage4:")
+}
+
+
+test "half hour uses the last 1800 seconds, with minute bins and a separate quota" {
+    let q = test_query()
+    q.range = HALF_HOUR
+    assert interval(q.range) == 1800 && bucket(q.range) == 60
+    let query = std.json.decode<Payload>(request(q))?
+    assert query.query.contains(r#"total: workersInvocationsAdaptive(limit: 1, filter: { datetime_geq: "2026-04-02T17:30:00Z""#)
+    assert query.query.contains("slot: datetimeMinute")
+    assert query.query.contains(r#"usage0: workersInvocationsAdaptive(limit: 1, filter: { datetime_geq: "2026-04-02T00:00:00Z""#)
+    let s = parse(q, r#"{"data":{"viewer":{"accounts":[{"total":[],"scripts":[],"events":[],"codes":[],"usage0":[],"trend":[
+      {"dimensions":{"slot":"2026-04-02T17:30:00Z"},"sum":{"requests":12}},
+      {"dimensions":{"slot":"2026-04-02T17:59:00Z"},"sum":{"requests":7}}
+    ]}]}}}"#)?
+    assert s.points.len() == 30 && s.points[0] == 12.0 && s.points[29] == 7.0
+    q.worker = "api-gateway"
+    q.now += 5
+    let partial = sample(q.range, q.worker, q.now, true)
+    assert partial.points.len() == 31
+    assert interval(ONE_HOUR) == 3600 && bucket(ONE_HOUR) == 60
+    assert interval(ONE_DAY) == 86400 && bucket(ONE_DAY) == 900
+    assert interval(ONE_WEEK) == 604800 && bucket(ONE_WEEK) == 3600
+}

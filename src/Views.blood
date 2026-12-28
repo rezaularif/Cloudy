@@ -1,0 +1,546 @@
+namespace cloudy
+
+// Frames are in AppKit points. Text and symbols follow the system appearance.
+priv fn text(s: str, x: i32, y: i32, w: i32, size: i32, style: i32, color: i32) needs { Mac } {
+    Mac.label(s, x, y, w, size, style, color, 0)
+}
+priv fn right(s: str, x: i32, y: i32, w: i32, size: i32, style: i32, color: i32) needs { Mac } {
+    Mac.label(s, x, y, w, size, style, color, 2)
+}
+priv fn center(s: str, y: i32, size: i32, style: i32, color: i32) needs { Mac } {
+    Mac.label(s, 15, y, 370, size, style, color, 1)
+}
+priv fn line(y: i32) needs { Mac } { Mac.shape(22, y, 356, 1, 0, 8) }
+priv fn flag(b: bool) -> i32 { if b { 1 } else { 0 } }
+priv fn action(a: App, code: i32) -> i32 { if a.busy { 0 } else { code } }
+
+fn paid(a: App) -> bool { if a.preview { a.draft.paid } else { a.profile.paid } }
+
+priv fn header(a: App) needs { Mac } {
+    if a.page == .Overview || a.page == .Connect || a.page == .Confirm {
+        Mac.art(22, 15, 31, 31, 1)
+        text("Cloudy", 61, 19, 78, 18, 1, 0)
+    } else {
+        Mac.link_button(if a.page == .Details && a.from_list { "All Workers" } else { "Dashboard" }, "arrow-left", 13, 15, 109, 1, BACK)
+    }
+    if a.page == .Overview {
+        Mac.shape(128, 21, 39, 19, 6, 9)
+        Mac.label(if paid(a) { "Paid" } else { "Free" }, 128, 23, 39, 11, 1, 17, 1)
+    }
+    if !a.preview && (a.page == .Overview || (a.page == .Connect && a.profile.account.is_empty())) {
+        let edge: i32 = if a.page == .Overview { 311 } else { 284 }
+        if a.update == 1 { Mac.button("Restart", edge - 85, 16, 85, 26, 6, RESTART) }
+        else if a.update == 2 { Mac.button("Restarting…", edge - 111, 16, 111, 26, 6, 0) }
+    }
+    if a.preview {
+        if a.page == .Overview { Mac.segment("Free|Paid", 213, 16, 102, flag(paid(a)), PLAN) }
+        Mac.button("Exit", 324, 16, 52, 26, 3, OPTIONS)
+    } else if a.page == .Connect || a.page == .Confirm {
+        text(read_mac(5), 128, 23, 75, 11, 2, 1)
+        if !a.profile.account.is_empty() {
+            Mac.button("Cancel", 216, 15, 65, 28, 3, BACK)
+            Mac.shape(289, 22, 1, 15, 0, 13)
+        }
+        Mac.button("Quit Cloudy", 298, 15, 88, 28, 0, QUIT)
+    } else {
+        Mac.symbol("refresh", "Refresh analytics and build status", 321, 15, 17, 0, REFRESH)
+        Mac.symbol("gear", "Settings", 355, 15, 17, 0, OPTIONS)
+    }
+}
+
+priv fn warning(message: str, y: i32) needs { Mac } {
+    let end = std.num.min(message.len(), 52)
+    let cut = message.floor_char_boundary(end)
+    if cut < message.len() {
+        while cut > 0 && message.byte(cut) != ' ' { cut -= 1 }
+        if cut == 0 { cut = message.floor_char_boundary(end) }
+    }
+    center(message[0..cut].clone(), y, 12, 1, 4)
+    if cut < message.len() { center(message[cut..message.len()].trim(), y + 16, 12, 1, 4) }
+}
+
+priv fn setup(a: App) needs { Mac } {
+    let saved = !a.profile.account.is_empty()
+    let y: i32 = if saved { 115 } else { 244 }
+    let row = y + 160
+    let prefs = row + 38 + flag(a.draft.paid) * 36 + flag(saved) * 36
+    let submit = prefs + flag(saved) * 133 + flag(!a.error.is_empty()) * 42 + 9
+    Mac.begin(submit + 133, 0)
+    Mac.art(0, 0, 400, y - 23, 3)
+    header(a)
+    if saved {
+        text("Settings", 22, 57, 300, 22, 1, 0)
+    } else {
+        Mac.art(0, 46, 400, 90, 2)
+        center("Connect Cloudflare", 149, 24, 4, 0)
+        center("See your Workers usage in the menu bar.", 184, 13, 0, 1)
+    }
+    text("Account ID", 22, y - 23, 162, 13, 1, 0)
+    text("API token", 22, y + 48, 155, 13, 1, 0)
+    Mac.link_button("Create token", "external-link", 269, y + 42, 116, 0, action(a, TOKENS))
+    for i in 0..2 {
+        let top = y + i.to_i32() * 71
+        Mac.shape(22, top, 356, 39, 10, 8)
+        Mac.shape(23, top + 1, 354, 37, 9, 19)
+        Mac.symbol(if i == 0 { "layers" } else { "key" }, "", 28, top + 5, 16, 1, 0)
+    }
+    Mac.input(a.draft.account, y, flag(saved))
+    Mac.symbol("shield-check", "Read-only access", 16, y + 113, 15, 1, 0)
+    text("Account Analytics · Read", 46, y + 119, 194, 12, 0, 1)
+    Mac.link_button("Token guide", "book-open", 274, y + 113, 111, 1, GUIDE)
+    line(row - 13)
+    text("Workers plan", 22, row + 5, 165, 13, 1, 0)
+    Mac.segment("Free|Paid", 225, row, 153, flag(a.draft.paid), action(a, PLAN))
+    if a.draft.paid {
+        text("Billing cycle starts", 22, row + 40, 163, 13, 0, 0)
+        let days = "Day 1 of month"
+        for d in 2..=31 { days.push("|Day $d of month") }
+        Mac.select(days, 195, row + 35, 185, a.draft.day.to_i32() - 1, action(a, DAY))
+    }
+    if saved {
+        text("Appearance", 22, prefs - 32, 150, 13, 0, 0)
+        Mac.segment("System|Light|Dark", 195, prefs - 37, 183, a.draft.appearance, action(a, APPEARANCE))
+        text("Refresh", 22, prefs + 4, 150, 13, 0, 0)
+        Mac.select("Every minute|Every 5 minutes|Every 15 minutes|Manual", 195, prefs - 1, 185, a.draft.refresh, action(a, INTERVAL))
+        text("Menu bar", 22, prefs + 40, 150, 13, 0, 0)
+        let choices = "Icon only|Requests used|Quota used (%)"
+        if a.draft.paid { choices.push("|Est. Workers cost") }
+        Mac.select(choices, 195, prefs + 35, 185, a.draft.display, action(a, DISPLAY))
+        text("Build status", 22, prefs + 77, 150, 13, 1, 0)
+        Mac.segment("Off|On", 225, prefs + 70, 153, flag(a.draft.watch), action(a, WATCH))
+        text("Optional · Requires Workers → Metadata Read-Only", 22, prefs + 107, 356, 12, 0, 1)
+    }
+    if !a.error.is_empty() { warning(a.error, submit - 41) }
+    let title = if a.busy { "Checking access…" } else if saved { "Save changes" } else { "Connect account" }
+    Mac.button(title, 22, submit, 356, 39, 1, action(a, CONNECT))
+    if saved {
+        Mac.button("Disconnect account…", 99, submit + 46, 202, 29, 4, action(a, DISCONNECT))
+    } else {
+        Mac.button("Preview with sample data", 87, submit + 47, 226, 29, 3, action(a, PREVIEW))
+    }
+    Mac.shape(0, submit + 88, 400, 45, 0, 19)
+    line(submit + 88)
+    Mac.symbol("lock", "", 67, submit + 96, 14, 1, 0)
+    text("Your token stays in macOS Keychain.", 97, submit + 102, 265, 12, 0, 1)
+}
+
+priv fn confirm(a: App) needs { Mac } {
+    Mac.begin(249, 3)
+    header(a)
+    center("Disconnect Cloudflare?", 64, 20, 1, 0)
+    center("This removes the saved token from this Mac.", 101, 13, 0, 1)
+    center("Your Workers and Cloudflare token stay active.", 120, 13, 0, 1)
+    if !a.error.is_empty() { warning(a.error, 148) }
+    Mac.button("Keep connected", 21, 192, 167, 36, 2, BACK)
+    Mac.button("Disconnect", 202, 192, 167, 36, 4, CONFIRM)
+}
+
+priv fn quantity(n: f64) -> str {
+    if n >= 100000000.0 { compact(n) } else { grouped(n) }
+}
+
+priv fn ratio(n: f64, limit: f64) -> str {
+    if n > 9999.0 * limit { return ">999k%" }
+    "${fixed(n * 100.0 / limit, 1)}%"
+}
+
+priv fn amount(n: f64) -> str {
+    if n >= 1000000000.0 { compact(n) }
+    else if n >= 1000000.0 { "${fixed(n / 1000000.0, 2)}M" }
+    else { grouped(n) }
+}
+
+priv fn paid_meter(title: str, n: f64, limit: f64, suffix: str, y: i32) needs { Mac } {
+    text(title, 22, y, 74, 12, 1, 0)
+    let value = if title != "Requests" { "${amount(n)} of ${compact(limit)}$suffix" }
+        else if n > limit { "${quantity(n - limit)} over ${compact(limit)}" }
+        else { "${quantity(limit - n)} left of ${compact(limit)}" }
+    text(value, 92, y, 208, 12, 0, 1)
+    right(ratio(n, limit), 299, y, 79, 12, 3, if n > limit { 4 } else { 0 })
+    Mac.gauge(y + 19, 10, n, limit, 1)
+}
+
+priv fn cost(m: Metrics) -> str {
+    let value = 5.0 + overage(m)
+    let price = if value > 99999.0 { compact(value) } else { fixed(value, 2) }
+    "$$$price"
+}
+
+priv fn allowance(a: App, now: i64) needs { Mac } {
+    let s = a.snapshot
+    let p = if a.preview { a.draft } else { a.profile }
+    let cycle = period(p, s.now)
+    let left = std.num.max<i64>(cycle.end - now, 0)
+    let limit = request_limit(p.paid)
+    let used = s.usage.requests
+    let extra = used > limit
+    let amount_left = if extra { used - limit } else { limit - used }
+    let main = quantity(used)
+    let label = if p.paid { "requests used this cycle" } else { "requests used today" }
+    text(main, 22, 61, 238, if main.len() > 9 { 32 } else if p.paid { 36 } else { 40 }, 4, 0)
+    text(label, 22, 114, 240, 13, 0, 1)
+    if p.paid {
+        right(if s.has_cpu { cost(s.usage) } else { "—" }, 252, 78, 126, 21, 4, 0)
+        right("estimated cost", 241, 115, 137, 12, 0, 1)
+        paid_meter("Requests", used, limit, "", 144)
+        if s.has_cpu { paid_meter("CPU time", s.usage.cpu, CPU_LIMIT, " ms", 188) }
+        else { text("CPU usage unavailable · 30M ms included", 22, 195, 356, 12, 0, 1) }
+        Mac.symbol("clock", "Billing cycle reset", 15, 220, 14, 1, 0)
+        text(if left == 0 { "Awaiting refresh" } else { "Resets ${date_label(cycle.end)} UTC" }, 41, 226, 180, 12, 0, 1)
+        if extra || s.usage.cpu > CPU_LIMIT {
+            Mac.shape(226, 231, 7, 7, 2, 10)
+            text("Included", 239, 226, 64, 12, 0, 1)
+            Mac.shape(303, 231, 7, 7, 2, 21)
+            text("Overage", 315, 226, 65, 12, 0, 1)
+        } else { right("Monthly allowance", 210, 226, 168, 12, 0, 1) }
+    } else {
+        right(if left == 0 { "—" } else { "${left / 3600}h ${left % 3600 / 60}m" }, 251, 80, 127, 21, 4, 0)
+        if left > 0 { Mac.symbol("clock", "Resets at midnight UTC", 293, 109, 13, 1, 0) }
+        right(if left == 0 { "Awaiting refresh" } else { "until reset" }, 248, 115, 130, 12, 0, 1)
+        Mac.gauge(148, 17, used, limit, 0)
+        let balance = if extra { "${quantity(amount_left)} over 100,000" } else { "${quantity(amount_left)} of 100,000 left" }
+        text(balance, 22, 174, 260, 12, 2, if extra { 4 } else { 1 })
+        right(ratio(used, limit), 284, 174, 94, 12, 3, if extra { 4 } else { 0 })
+    }
+}
+
+priv fn traffic(a: App, y: i32) needs { Mac } {
+    let s = a.snapshot
+    let m = s.stats
+    line(y)
+    text("Activity", 22, y + 20, 100, 15, 1, 0)
+    if a.page == .Overview {
+        Mac.symbol("chevron-right", "All metrics", 77, y + 15, 13, 13, 0)
+        Mac.button("All metrics", 14, y + 12, 95, 32, 5, DETAILS)
+    }
+    Mac.segment("30m|1h|24h|7d", 214, y + 15, 164, if a.busy { a.pending.range } else { s.range }, action(a, RANGE))
+    Mac.shape(153, y + 59, 1, 44, 0, 8)
+    Mac.shape(272, y + 59, 1, 44, 0, 8)
+    text("Requests", 22, y + 59, 121, 12, 0, 1)
+    text("Error rate", 171, y + 59, 96, 12, 0, 1)
+    text("CPU p99", 289, y + 59, 90, 12, 0, 1)
+    text(quantity(m.requests), 22, y + 77, 128, 19, 3, 0)
+    text(percent(m.errors, m.requests), 171, y + 77, 99, 19, 3, if m.errors > 0.0 && m.errors * 100.0 >= m.requests { 4 } else { 0 })
+    let cpu = ms(m.p99, m.requests)
+    text(cpu, 289, y + 78, 91, if cpu.len() > 8 { 14 } else { 17 }, 3, 0)
+    Mac.plot(s.points, 18, y + 113, 364, 79, first_slot(s.now, s.range), bucket(s.range))
+    let labels: Vec<str> = match s.range {
+        0 => ["30m ago", "20m", "10m"]
+        1 => ["1h ago", "45m", "30m", "15m"]
+        3 => ["7d ago", "5d", "3.5d", "2d"]
+        _ => ["24h ago", "18h", "12h", "6h"]
+    }
+    text(labels[0], 22, y + 197, 70, 11, 0, 13)
+    for i in 1..labels.len() {
+        let offset = (356 * i / labels.len()).to_i32()
+        Mac.label(labels[i], 2 + offset, y + 197, 40, 11, 0, 13, 1)
+    }
+    right("Now", 315, y + 197, 63, 11, 0, 13)
+}
+
+priv fn phase_color(state: i32) -> i32 { match state { 3 => 3, 4 => 4, 6 | 8 => 1, _ => 2 } }
+priv fn phase_icon(state: i32) -> str {
+    match state { 1 => "clock", 2 => "loader", 3 => "check", 4 => "warning", 5 => "circle-check", 7 => "code", _ => "xmark" }
+}
+priv fn subtitle(a: App, w: Worker, y: i32, now: i64) needs { Mac } {
+    if a.history.error.is_empty() {
+        for change in a.history.rows {
+            if change.name == w.name && (now - change.at < 3600 || change.state <= 2) {
+                let col = phase_color(change.state)
+                Mac.symbol(phase_icon(change.state), "", 44, y - 7, 12, col, 0)
+                text("${phase(change.state)} · ${ago(now, change.at)}", 68, y, 148, 11, 0, col)
+                return
+            }
+        }
+    }
+    if w.recent >= 0.0 {
+        Mac.symbol("bolt", "", 44, y - 7, 12, 1, 0)
+        text("${compact(w.recent)} requests · 5 min", 68, y, 150, 11, 0, 1)
+    } else {
+        text("${grouped(w.stats.errors)} errors", 53, y, 159, 11, 0, 1)
+    }
+}
+
+priv fn worker_row(a: App, index: u64, position: u64, y: i32, now: i64) needs { Mac } {
+    let w = a.snapshot.workers[index]
+    let colors: Vec<i32> = [11, 12, 3, 17]
+    let color = colors[index % 4]
+    let full = a.page == .All
+    Mac.symbol("cloudflareworkers", "Cloudflare Worker", 19, y + 10, 18, 0, 0)
+    if full {
+        let cut = w.name.floor_char_boundary(std.num.min(w.name.len(), 21))
+        if cut < w.name.len() {
+            // Prefer a word boundary without losing the suffix in long names.
+            let split = cut
+            while split > 11 && w.name.byte(split - 1) != '-' { split -= 1 }
+            if split > 11 { cut = split }
+            text(w.name[0..cut].clone(), 52, y + 7, 155, 12, 1, 0)
+            text(w.name[cut..w.name.len()].clone(), 52, y + 23, 155, 12, 1, 0)
+        } else { text(w.name, 52, y + 15, 155, 12, 1, 0) }
+        let rate = percent(w.stats.errors, w.stats.requests)
+        right(rate, 292, y + 16, 66, 12, 2, if w.stats.errors > 0.0 && w.stats.errors * 100.0 >= w.stats.requests { 4 } else { 1 })
+    } else {
+        text(w.name, 52, y + 5, 164, 13, 1, 0)
+        subtitle(a, w, y + 25, now)
+        if !w.spark.is_empty() { Mac.spark(w.spark, y + 13, color) }
+    }
+    let count = if w.stats.requests >= 10000000.0 { compact(w.stats.requests) } else { grouped(w.stats.requests) }
+    right(count, if full { 210 } else { 276 }, y + 16, 81, 12, 3, 0)
+    Mac.symbol("chevron-right", "", 357, y + 10, 13, 13, 0)
+    Mac.button("View ${w.name}", 14, y, 372, 47, 5, action(a, WORKER + position.to_i32()))
+}
+
+priv fn workers(a: App, y: i32, now: i64, count_visible: u64) needs { Mac } {
+    let n = a.snapshot.workers.len()
+    let count = if n >= 1000 { "1,000+" } else { "$n" }
+    line(y)
+    text(if n > 4 { "Top Workers" } else { "Workers" }, 22, y + 15, 160, 15, 1, 0)
+    if n > 0 {
+        Mac.link_button("View all $count", "chevron-right", 256, y + 10, 129, 0, LIST)
+    } else { center("No Worker traffic in this period", y + 58, 13, 0, 1) }
+    for i in 0..count_visible {
+        worker_row(a, i, i, y + 42 + 51 * i.to_i32(), now)
+    }
+}
+
+priv fn pager(offset: u64, count: u64, step: u64, y: i32) needs { Mac } {
+    let end = std.num.min(count, offset + step)
+    let first = if count == 0 { 0 } else { offset + 1 }
+    Mac.shape(0, y, 400, 45, 0, 19)
+    line(y)
+    text("$first–$end of $count", 22, y + 14, 200, 12, 2, 1)
+    if offset >= step { Mac.symbol("arrow-left", "Previous page", 309, y + 8, 15, 2, PREVIOUS) }
+    if end < count { Mac.symbol("chevron-right", "Next page", 353, y + 8, 15, 2, NEXT) }
+}
+
+priv fn all_workers(a: App, now: i64) needs { Mac } {
+    let indices = worker_indices(a)
+    let total = indices.len()
+    let offset = if a.offset < total { a.offset } else { 0 }
+    let end = std.num.min(offset + 10, total)
+    let h = 182 + std.num.max(2, (end - offset).to_i32()) * 48
+    let error_pad = flag(!a.error.is_empty()) * 42
+    Mac.begin(h + 45 + error_pad, 4)
+    Mac.art(0, 0, 400, 146, 3)
+    header(a)
+    text("Workers · $total", 22, 61, 170, 20, 1, 0)
+    Mac.segment("Requests|Errors", 211, 58, 167, flag(a.by_error), ORDER)
+    Mac.search(a.filter, 102)
+    line(145)
+    text("Worker", 22, 155, 168, 12, 0, 1)
+    right("Requests", 205, 155, 86, 12, 0, 1)
+    right("Error rate", 291, 155, 68, 12, 0, 1)
+    for i in offset..end { worker_row(a, indices[i], i - offset, 182 + 48 * (i - offset).to_i32(), now) }
+    if total == 0 { center("No matching Workers", 211, 13, 0, 1) }
+    if error_pad > 0 { warning(a.error, h) }
+    pager(offset, total, 10, h + error_pad)
+}
+
+priv fn timeline(a: App, now: i64) needs { Mac } {
+    let rows = a.history.rows
+    let n = if a.history.error.is_empty() { rows.len() } else { 0 }
+    let start = if a.history_offset < n { a.history_offset } else { 0 }
+    let enabled = a.preview || a.profile.watch
+    let h = if !enabled || n == 0 { 357 } else { 212 + 69 * std.num.min<u64>(5, n - start).to_i32() }
+    let err = if a.history.error.is_empty() { a.error.clone() } else { a.history.error.clone() }
+    let pad = flag(!err.is_empty()) * 43
+    Mac.begin(h + 96 + pad, 5)
+    Mac.art(0, 0, 400, 128, 3)
+    header(a)
+    Mac.symbol("cloudflareworkers", "Cloudflare Workers", 25, 69, 28, 0, 0)
+    text("Worker activity", 68, 58, 307, 22, 1, 0)
+    text(if a.preview { "Sample data" } else { "All Workers" }, 69, 87, 298, 12, 0, 1)
+    line(124)
+    let recent = a.snapshot.recent
+    text(if recent >= 0.0 { "${quantity(recent)} requests · 5 min" } else { "Recent traffic unavailable" }, 22, 141, 231, 13, 1, 0)
+    right("Read ${ago(now, a.snapshot.now)} ago", 248, 142, 130, 12, 0, 1)
+    text("Builds & deployments", 22, 177, 215, 15, 1, 0)
+    if enabled && a.history.checked > 0 && a.history.error.is_empty() {
+        right("Checked ${ago(now, a.history.checked)} ago", 238, 180, 140, 11, 0, 1)
+    }
+    if enabled && n > 0 {
+        for i in start..std.num.min(n, start + 5) {
+            let change = rows[i]
+            let y = 212 + 69 * (i - start).to_i32()
+            let tint = phase_color(change.state)
+            Mac.shape(22, y, 30, 30, 10, if change.state == 3 { 15 } else if change.state == 4 { 18 } else { 14 })
+            Mac.symbol(phase_icon(change.state), "", 23, y + 1, 17, tint, 0)
+            text(change.name, 62, y, 240, 13, 1, 0)
+            right("${ago(now, change.at)} ago", 302, y, 76, 12, 0, 1)
+            let extra = if change.detail.is_empty() { "" } else { " · ${change.detail}" }
+            text("${phase(change.state)}$extra", 62, y + 20, 308, 12, 0, tint)
+        }
+    } else if !enabled {
+        center("Build monitoring is off", 217, 15, 1, 0)
+        center("Use Workers → Metadata Read-Only for this account.", 247, 12, 0, 1)
+        Mac.button("Open settings", 120, 276, 160, 36, 2, OPTIONS)
+    } else if !a.history.error.is_empty() { center("Build checks paused", 245, 14, 0, 1) }
+    else { center(if a.history.checked == 0 { "Checking build status…" } else { "No recent changes available" }, 245, 14, 0, 1) }
+    if pad > 0 { warning(err, h) }
+    if !a.preview { Mac.button("Open Cloudflare", 224, h + pad + 2, 156, 31, 3, DASHBOARD) }
+    text(if a.preview { "Sample data" } else { "Read-only access" }, 22, h + pad + 10, 154, 12, 0, 1)
+    pager(start, n, 5, h + pad + 51)
+}
+
+priv fn row(label: str, value: str, y: i32) needs { Mac } {
+    let icon = match label {
+        "Subrequests" => "cloud-nodes", "Errors" => "chart-activity", "Client disconnects" => "link",
+        "Response data" => "layers", "Total CPU time" => "microchip", "Wall time p50 / p99" => "timer",
+        _ => "bolt"
+    }
+    Mac.symbol(icon, "", 16, y - 6, 15, 13, 0)
+    text(label, 46, y, 165, 12, 0, 1)
+    right(value, 209, y, 169, 12, 3, 0)
+}
+
+priv fn category_label(name: str) -> str {
+    match name {
+        "fetch" => "HTTP request"
+        "scheduled" => "Cron Trigger"
+        "jsRpc" => "JS RPC"
+        "success" => "Success"
+        "clientDisconnected" => "Client disconnected"
+        "scriptThrewException" | "exception" => "Exception"
+        "exceededCpu" => "CPU limit exceeded"
+        "exceededMemory" => "Memory limit exceeded"
+        "" => "Unspecified"
+        _ => name.clone()
+    }
+}
+
+priv fn categories(a: App) needs { Mac } {
+    let list = groups(a.snapshot, a.tab)
+    if list.is_empty() {
+        center("No activity in this period", 420, 14, 1, 1)
+        return
+    }
+    let total: f64 = 0.0
+    for c in list { total += c.requests }
+    let end = std.num.min(a.group_offset + 6, list.len())
+    let title = match a.tab { 1 => "Trigger", 2 => "Outcome", _ => "Response" }
+    text(title, 22, 404, 175, 12, 1, 1)
+    right("Requests", 190, 404, 94, 12, 1, 1)
+    right("Share", 289, 404, 78, 12, 1, 1)
+    for i in a.group_offset..end {
+        let row = list[i]
+        let y = 433 + (i - a.group_offset).to_i32() * 40
+        text(category_label(row.name), 22, y, 164, 13, 1, 0)
+        right(grouped(row.requests), 188, y, 96, 13, 3, 0)
+        right(percent(row.requests, total), 288, y + 1, 79, 12, 2, 1)
+        Mac.shape(22, y + 22, 346, 4, 2, 7)
+        if row.requests > 0.0 {
+            let w = std.num.max<i32>(2, (346.0 * row.requests / total).to_i32())
+            Mac.shape(22, y + 22, w, 4, 2, 10)
+        }
+    }
+    if list.len() > 6 {
+        text("${a.group_offset + 1}–$end of ${list.len()}", 21, 678, 185, 12, 0, 1)
+        if a.group_offset > 0 { Mac.symbol("arrow-left", "Previous results", 308, 672, 12, 1, PREV_GROUP) }
+        if end < list.len() { Mac.symbol("chevron-right", "Next results", 343, 672, 12, 1, NEXT_GROUP) }
+    }
+}
+
+priv fn details(a: App) needs { Mac } {
+    let s = a.snapshot
+    let m = s.stats
+    Mac.symbol("cloudflareworkers", "Cloudflare Workers", 25, 69, 28, 0, 0)
+    text(if s.worker.is_empty() { "All Workers" } else { s.worker }, 68, 58, 310, if s.worker.len() > 23 { 15 } else { 21 }, 1, 0)
+    let success = if m.requests == 0.0 { "No requests" } else { "${percent(std.num.max(0.0, m.requests - m.errors), m.requests)} success" }
+    Mac.shape(69, 94, 6, 6, 3, if m.requests == 0.0 { 13 } else if m.errors > m.requests * 0.01 { 4 } else { 3 })
+    text(success, 83, 88, 270, 12, 0, 1)
+    traffic(a, 123)
+    line(346)
+    if s.detailed {
+        Mac.segment("Metrics|Triggers|Outcomes|HTTP", 22, 358, 356, a.tab, TAB)
+        if a.tab > 0 { categories(a); return }
+    } else { text("Basic analytics", 22, 361, 356, 13, 1, 0) }
+    row("Subrequests", grouped(m.subrequests), 405)
+    row("Errors", grouped(m.errors), 437)
+    row("Client disconnects", if s.detailed { grouped(m.disconnects) } else { "Unavailable" }, 469)
+    row("Response data", if s.detailed { "${fixed(m.bytes / 1000000.0, 2)} MB" } else { "Unavailable" }, 501)
+    line(533)
+    row("Total CPU time", if s.has_cpu { "${quantity(m.cpu)} ms" } else { "Unavailable" }, 547)
+    row("CPU p50 / p99", "${ms(m.p50, m.requests)} / ${ms(m.p99, m.requests)}", 579)
+    row("Wall time p50 / p99", if s.detailed { "${ms(m.wall50, m.requests)} / ${ms(m.wall99, m.requests)}" } else { "Unavailable" }, 611)
+    line(641)
+    row("HTTP CPU limit", if paid(a) { "30 s default · 5 min max" } else { "10 ms" }, 653)
+    row("Subrequests / invocation", if paid(a) { "10,000 default" } else { "50" }, 680)
+}
+
+priv fn footer(a: App, now: i64, y: i32) needs { Mac } {
+    if !a.error.is_empty() { warning(a.error, y + 2) }
+    let top = y + flag(!a.error.is_empty()) * 41
+    Mac.shape(0, top, 400, 44, 0, 19)
+    line(top)
+    let age = std.num.max<i64>(0, now - a.snapshot.now)
+    let updated = if a.preview { "Sample data · Offline" }
+        else if a.busy { "Refreshing…" }
+        else if !a.error.is_empty() { "Last success ${age / 60}m ago" }
+        else if a.page == .Overview && !a.history.error.is_empty() { "Build checks paused" }
+        else if age >= 300 { "Updated ${age / 60}m ago" }
+        else if a.snapshot.recent >= 0.0 { "${quantity(a.snapshot.recent)} requests in 5 min" }
+        else if age < 60 { "Updated just now" } else { "Updated ${age / 60}m ago" }
+    Mac.symbol(if a.snapshot.recent >= 0.0 { "bolt" } else { "circle-check" }, "", 15, top + 8, 14, if !a.error.is_empty() || !a.history.error.is_empty() { 4 } else { 3 }, 0)
+    text(updated, 43, top + 14, 207, 12, 0, 1)
+    if a.page == .Overview {
+        Mac.link_button("Activity history", "chevron-right", 251, top + 8, 134, 0, HISTORY)
+    } else if !a.preview {
+        Mac.link_button("Cloudflare", "external-link", 279, top + 8, 106, 0, DASHBOARD)
+    }
+}
+
+fn caption(a: App) needs { Mac } {
+    let s = a.snapshot
+    let value = s.usage.requests
+    let pct = ratio(value, request_limit(paid(a)))
+    let status = if a.preview { " Demo" } else if a.profile.account.is_empty() { "" }
+        else if !a.error.is_empty() && s.now == 0 && a.page != .Connect { " !" }
+        else if a.profile.display == 0 { "" }
+        else if s.now == 0 { " …" } else if a.profile.display == 2 { " $pct" }
+        else if a.profile.display == 3 && paid(a) { if s.has_cpu { " ${cost(s.usage)}" } else { " —" } }
+        else { " ${compact(value)}" }
+    let hint = if a.preview { "Cloudy · Sample data" } else if s.now == 0 { "Cloudy · Cloudflare Workers" }
+        else { "Cloudy · ${grouped(value)} requests · $pct of plan (estimated)" }
+    if !a.error.is_empty() && a.page != .Connect && s.now != 0 {
+        status.push(" !")
+        hint.push(" · Refresh failed")
+    }
+    Mac.caption(status, hint, if a.busy { 1 } else if !a.error.is_empty() { -1 } else { 0 })
+}
+
+fn render(a: App, now: i64) needs { Mac } {
+    caption(a)
+    let s = a.snapshot
+    if a.page == .Connect { setup(a) }
+    else if a.page == .Confirm { confirm(a) }
+    else if s.now == 0 {
+        Mac.begin(237, 1)
+        Mac.art(0, 0, 400, 126, 3)
+        header(a)
+        if a.busy { center("Loading Workers metrics…", 103, 15, 1, 1) }
+        else {
+            center(if a.needs_access { "Keychain access needed" } else { "Couldn’t refresh" }, 67, 18, 1, 0)
+            warning(a.error, 107)
+            Mac.button(if a.needs_access { "Allow Keychain access" } else { "Try again" }, 22, 166, 356, 39, 1, REFRESH)
+        }
+    } else if a.page == .All { all_workers(a, now) }
+    else if a.page == .History { timeline(a, now) }
+    else {
+        let y: i32 = if paid(a) { 256 } else { 207 }
+        let space = Mac.available() - y - 318
+        let capacity = std.num.clamp<i32>(space / 51, 1, if paid(a) { 3 } else { 4 })
+        let count = std.num.min<u64>(s.workers.len(), capacity.to_u64())
+        let bottom: i32 = if a.page == .Details { 713 } else { y + 224 + 50 + 51 * std.num.max(1, count.to_i32()) }
+        Mac.begin(bottom + 44 + flag(!a.error.is_empty()) * 41, if a.page == .Details { 2 } else { 1 })
+        Mac.art(0, 0, 400, if a.page == .Details { 123 } else { y }, 3)
+        header(a)
+        if a.page == .Details { details(a) }
+        else {
+            allowance(a, now)
+            traffic(a, y)
+            workers(a, y + 224, now, count)
+        }
+        footer(a, now, bottom)
+    }
+    Mac.finish()
+}

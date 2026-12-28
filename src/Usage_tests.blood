@@ -1,0 +1,39 @@
+namespace cloudy
+
+fn unix(date: str) -> i64 {
+    let t = std.time.parse_rfc3339(date) ?? std.time.Timestamp { ns: -1 }
+    t.ns / 1000000000
+}
+
+test "UTC midnight resets the free allowance" {
+    let d = period(Profile {}, unix("2026-03-01T23:59:59Z"))
+    assert iso(d.start) == "2026-03-01T00:00:00Z"
+    assert iso(d.end) == "2026-03-02T00:00:00Z"
+    assert period(Profile {}, d.end).start == d.end
+}
+
+test "paid anchors handle short months, leap years and year boundaries" {
+    let p = Profile { paid: true, day: 31 }
+    let d = period(p, unix("2024-03-01T15:00:00Z"))
+    assert iso(d.start) == "2024-02-29T00:00:00Z"
+    assert iso(d.end) == "2024-03-31T00:00:00Z"
+    assert iso(period(p, unix("2026-01-07T08:00:00Z")).start) == "2025-12-31T00:00:00Z"
+    assert iso(period(p, unix("2026-02-28T00:00:00Z")).end) == "2026-03-31T00:00:00Z"
+}
+
+test "Cloudflare standard example and free remaining" {
+    assert overage(Metrics { requests: 15000000.0, cpu: 105000000.0 }) == 3.0
+    assert overage(Metrics { requests: 8000000.0, cpu: 16000000.0 }) == 0.0
+    assert excess(request_limit(false), 101000.0) == 0.0
+    assert excess(request_limit(false), 72013.0) == 27987.0
+}
+
+test "small, large, empty and fractional values" {
+    assert grouped(100222333.1) == "100,222,333"
+    assert compact(13000000.0) == "13M"
+    assert percent(0.0, 0.0) == "—"
+    assert percent(1.0, 200000.0) == "<0.01%"
+    assert percent(50.0, 100.0) == "50%"
+    assert valid_account("0123456789ABCDEF0123456789abcdef")
+    assert !valid_account("0123456789ABCDEF0123456789abcdeZ")
+}

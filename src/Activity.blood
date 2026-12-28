@@ -1,0 +1,48 @@
+namespace cloudy
+
+@derive(std.Json)
+struct Change {
+    name: str
+    state: i32
+    at: i64
+    detail: str = ""
+}
+
+@derive(std.Json)
+struct History {
+    rows: Vec<Change> = []
+    error: str = ""
+    checked: i64 = 0
+}
+
+fn phase(state: i32) -> str {
+    match state {
+        1 => "Queued"
+        2 => "Building"
+        3 => "Deployed"
+        4 => "Build failed"
+        5 => "Build passed"
+        6 => "Canceled"
+        7 => "Rolling out"
+        8 => "Skipped"
+        _ => "Unknown"
+    }
+}
+
+fn ago(now: i64, at: i64) -> str {
+    let age = std.num.max<i64>(0, now - at)
+    if age < 60 { "${age}s" }
+    else if age < 3600 { "${age / 60}m" }
+    else if age < 86400 { "${age / 3600}h" }
+    else { "${age / 86400}d" }
+}
+
+fn demo_history(now: i64) -> History {
+    History { checked: now, rows: [
+        Change { name: "api-gateway", state: 2, at: now - 42, detail: "main" },
+        Change { name: "image-resizer", state: 3, at: now - 180, detail: "100% of traffic" },
+        Change { name: "edge-auth", state: 4, at: now - 480, detail: "main" },
+        Change { name: "api-gateway", state: 3, at: now - 2160, detail: "100% of traffic" },
+        Change { name: "webhook-router", state: 7, at: now - 3780, detail: "20% / 80% of traffic" }
+    ] }
+}

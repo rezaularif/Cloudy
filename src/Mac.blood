@@ -1,0 +1,88 @@
+namespace cloudy
+
+// AppKit does the native drawing and sends control IDs back to the Blood event
+// loop. Byte slices are borrowed for a single call. The token never crosses it.
+extern service Mac {
+    fn appearance(theme: i32) = "cloudy_appearance";
+    fn available() -> i32 = "cloudy_available";
+    fn link_button(title: [u8], icon: [u8], x: i32, y: i32, w: i32, leading: i32, action: i32) = "cloudy_link_button";
+    fn start() -> i32 = "cloudy_start";
+    fn update_status() -> i32 = "cloudy_update_status";
+    fn restart() = "cloudy_restart";
+    fn visible() -> i32 = "cloudy_visible";
+    fn event() -> i32 = "cloudy_event";
+    fn show() = "cloudy_show";
+    fn begin(height: i32, page: i32) = "cloudy_begin";
+    fn finish() = "cloudy_finish";
+    fn caption(title: [u8], help: [u8], busy: i32) = "cloudy_caption";
+    fn label(s: [u8], x: i32, y: i32, w: i32, size: i32, style: i32, tint: i32, align: i32) = "cloudy_label";
+    fn shape(x: i32, y: i32, w: i32, h: i32, radius: i32, tint: i32) = "cloudy_shape";
+    fn symbol(name: [u8], hint: [u8], x: i32, y: i32, size: i32, tint: i32, action: i32) = "cloudy_symbol";
+    fn button(s: [u8], x: i32, y: i32, w: i32, h: i32, style: i32, action: i32) = "cloudy_button";
+    fn segment(s: [u8], x: i32, y: i32, w: i32, active: i32, action: i32) = "cloudy_segment";
+    fn select(s: [u8], x: i32, y: i32, w: i32, active: i32, action: i32) = "cloudy_select";
+    fn art(x: i32, y: i32, w: i32, h: i32, kind: i32) = "cloudy_art";
+    fn plot(points: [f64], x: i32, y: i32, w: i32, h: i32, start: i64, step: i64) = "cloudy_plot";
+    fn input(account: [u8], y: i32, saved: i32) = "cloudy_input";
+    fn read(which: i32, mut data: [u8]) -> i64 = "cloudy_read";
+    fn validate_token() -> i32 = "cloudy_validate";
+    fn save(profile: [u8], use_field: i32) -> i32 = "cloudy_save";
+    fn forget() -> i32 = "cloudy_forget";
+    fn clear() = "cloudy_clear";
+    fn schedule(seconds: i32) = "cloudy_schedule";
+    fn send(data: [u8], use_field: i32) = "cloudy_send";
+    fn cancel() = "cloudy_cancel";
+    fn status() -> i32 = "cloudy_status";
+    fn link(url: [u8]) = "cloudy_link";
+    fn gauge(y: i32, height: i32, used: f64, limit: f64, paid: i32) = "cloudy_gauge";
+    fn spark(points: [f64], y: i32, tint: i32) = "cloudy_spark";
+    fn guide(browser: i32) = "cloudy_guide";
+    fn watch(account: [u8], enabled: i32, auto_refresh: i32) = "cloudy_watch";
+    fn poll() = "cloudy_poll";
+    fn search(query: [u8], y: i32) = "cloudy_search";
+    fn capture(name: [u8]) = "cloudy_capture";
+}
+
+const TICK: i32 = -1
+const RESPONSE: i32 = -2
+const OPENED: i32 = -3
+const QUIT: i32 = 1
+const REFRESH: i32 = 2
+const OPTIONS: i32 = 3
+const BACK: i32 = 4
+const CONNECT: i32 = 5
+const PREVIEW: i32 = 6
+const DISCONNECT: i32 = 7
+const CONFIRM: i32 = 8
+const TOKENS: i32 = 9
+const DASHBOARD: i32 = 10
+const PREVIOUS: i32 = 11
+const NEXT: i32 = 12
+const DETAILS: i32 = 13
+const PREV_GROUP: i32 = 14
+const NEXT_GROUP: i32 = 15
+const LIST: i32 = 16
+const HISTORY: i32 = 17
+const GUIDE: i32 = 18
+const BUILD_EVENT: i32 = -4
+const FILTER: i32 = -5
+const UPDATE_EVENT: i32 = -6
+const RESTART: i32 = 19
+const WATCH: i32 = 80
+const ORDER: i32 = 82
+const APPEARANCE: i32 = 85
+const TAB: i32 = 70
+const PLAN: i32 = 20
+const RANGE: i32 = 30
+const INTERVAL: i32 = 40
+const DISPLAY: i32 = 50
+const WORKER: i32 = 60
+const DAY: i32 = 100
+
+fn read_mac(which: i32) -> str needs { Mac } {
+    let probe: Vec<u8> = []; let length = Mac.read(which, mut probe)
+    if length <= 0 || length > 8388608 { return "" }
+    let data = Vec.filled<u8>(length.to_u64(), 0)
+    if Mac.read(which, mut data) != length { return "" }
+    std.text.from_utf8(data) ?? ""
+}

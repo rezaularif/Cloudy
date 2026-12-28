@@ -1,0 +1,142 @@
+namespace cloudy
+
+// This data is reachable only from the explicit, labeled offline preview.
+fn sample(range: i32, worker: str, now: i64, paid: bool) -> Snapshot {
+    let names: Vec<str> = ["api-gateway", "image-resizer", "edge-auth", "webhook-router", "link-preview"]
+    let counts: Vec<f64> = [28410.0, 15936.0, 7482.0, 2970.0, 1830.0]
+    let errors: Vec<f64> = [9.0, 0.0, 4.0, 0.0, 1.0]
+    let factor: f64 = if paid { 11.0 } else { 1.0 }
+    factor *= interval(range).to_f64() / 86400.0
+    let s = Snapshot { range, now, worker: worker.clone() }
+    for i in 0..names.len() {
+        let count = std.f64.round(counts[i] * factor)
+        let bad = std.f64.round(errors[i] * factor)
+        if worker.is_empty() || worker == names[i] {
+            s.stats.requests += count
+            s.stats.errors += bad
+        }
+        if worker.is_empty() { s.workers.push(Worker { name: names[i].clone(), stats: Metrics { requests: count, errors: bad } }) }
+    }
+    s.recent = if paid { 9380.0 } else { 213.0 }
+    let i: u64 = 0
+    for w in mut s.workers {
+        w.recent = std.f64.round(s.recent * w.stats.requests / s.stats.requests)
+        for k in 0..15 { w.spark.push(((k * 17 + k * k * 7 + i * 11) % 29 + 3).to_f64()) }
+        i += 1
+    }
+    let n = s.stats.requests
+    s.stats.cpu = n * 1.63
+    s.stats.subrequests = std.f64.round(n * 0.61)
+    s.stats.p50 = 1.08
+    s.stats.p99 = 4.26
+    s.stats.wall50 = 22.64
+    s.stats.wall99 = 98.35
+    s.stats.bytes = n * 1468.0
+    s.stats.disconnects = std.f64.round(n * 0.00012)
+    let scheduled = std.f64.round(n * 0.05)
+    let redirects = std.f64.round(n * 0.12)
+    let failed = s.stats.errors + s.stats.disconnects
+    s.triggers = [Category { name: "fetch", requests: n - scheduled }, Category { name: "scheduled", requests: scheduled }]
+    s.outcomes = [Category { name: "success", requests: n - failed }]
+    if s.stats.errors > 0.0 { s.outcomes.push(Category { name: "exception", requests: s.stats.errors }) }
+    if s.stats.disconnects > 0.0 { s.outcomes.push(Category { name: "clientDisconnected", requests: s.stats.disconnects }) }
+    s.codes = [Category { name: "HTTP 200", requests: n - scheduled - redirects - failed },
+               Category { name: "HTTP 301", requests: redirects },
+               Category { name: "No HTTP status", requests: scheduled + s.stats.disconnects }]
+    if s.stats.errors > 0.0 { s.codes.push(Category { name: "HTTP 500", requests: s.stats.errors }) }
+    s.usage.requests = if paid { 7160521.0 } else { 34382.0 }
+    s.usage.cpu = if paid { 13427462.0 } else { 97512.0 }
+    let len = ((now - 1 - first_slot(now, range)) / bucket(range) + 1).to_u64()
+    let total: f64 = 0.0
+    let heights: Vec<f64> = [10.0, 21.0, 12.0, 23.0, 13.0, 28.0, 51.0, 29.0, 35.0, 20.0, 13.0, 24.0, 11.0, 17.0, 12.0, 31.0, 62.0, 35.0, 42.0, 21.0, 25.0, 47.0, 37.0, 52.0, 27.0]
+    for i in 0..len {
+        let pos = i.to_f64() / len.to_f64() * 24.0
+        let j = pos.to_u64()
+        let noise = ((i * 73 + i * i * 11 + worker.len()) % 13).to_f64()
+        let point = heights[j] + (heights[j + 1] - heights[j]) * (pos - j.to_f64()) + noise
+        total += point
+        s.points.push(point)
+    }
+    for point in mut s.points { point = std.f64.round(point * n / total) }
+    s
+}
+
+fn captures(mut a: App) needs { Mac } {
+    let now: i64 = 1798460400
+    Mac.capture("icon")
+    Mac.capture("MenuStates")
+    render(a, now)
+    Mac.capture("Setup")
+    Mac.capture("TokenGuide")
+    Mac.clear()
+    a.preview = true
+    a.history = demo_history(now)
+    a.page = .Overview
+    a.snapshot = sample(ONE_DAY, "", now, false)
+    render(a, now)
+    Mac.capture("Free")
+    // Exercise the connected controls without ever reading a real profile.
+    a.preview = false
+    a.profile = Profile { account: "00000000000000000000000000000000", watch: true }
+    render(a, now)
+    Mac.capture("Dashboard")
+    a.update = 1
+    render(a, now)
+    Mac.capture("UpdateReady")
+    a.update = 2
+    render(a, now)
+    Mac.capture("Restarting")
+    a.update = 0
+    a.snapshot = sample(HALF_HOUR, "", now, false)
+    render(a, now)
+    Mac.capture("HalfHour")
+    a.preview = true
+    a.draft.paid = true
+    a.snapshot = sample(ONE_DAY, "", now, true)
+    render(a, now)
+    Mac.capture("Paid")
+    a.preview = false
+    a.profile.paid = true
+    render(a, now)
+    Mac.capture("DashboardPaid")
+    a.snapshot.usage.requests = 18343208.0
+    a.snapshot.usage.cpu = 27910000.0
+    for j in 0..123 { a.snapshot.workers.push(Worker { name: "storefront-api-production-us-east-$j", stats: Metrics { requests: 1000.0 - j.to_f64(), errors: 14.0 } }) }
+    render(a, now)
+    Mac.capture("Busy")
+    a.page = .All
+    render(a, now)
+    Mac.capture("All")
+    a.page = .History
+    render(a, now)
+    Mac.capture("History")
+    a.page = .Details
+    a.snapshot = sample(ONE_HOUR, "api-gateway", now, true)
+    render(a, now)
+    Mac.capture("Worker")
+    a.tab = 1
+    render(a, now)
+    Mac.capture("Triggers")
+    a.tab = 2
+    render(a, now)
+    Mac.capture("Outcomes")
+    a.tab = 3
+    render(a, now)
+    Mac.capture("Breakdown")
+    a.preview = false
+    a.profile = Profile { paid: true, account: "00000000000000000000000000000000" }
+    a.draft = a.profile.clone()
+    a.page = .Connect
+    render(a, now)
+    Mac.capture("Settings")
+    Mac.clear()
+    a.page = .Confirm
+    render(a, now)
+    Mac.capture("Disconnect")
+    a.page = .Overview
+    a.snapshot = Snapshot {}
+    a.needs_access = true
+    a.error = http_error(-1)
+    render(a, now)
+    Mac.capture("Access")
+}

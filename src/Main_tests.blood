@@ -1,0 +1,90 @@
+namespace cloudy
+
+test "saved profile round-trips with no token field" {
+    let original = Profile { account: "0123456789abcdef0123456789abcdef", paid: true, day: 31, refresh: 3, display: 2 }
+    let saved = std.json.encode(original)
+    assert !saved.contains("token")
+    let restored = std.json.decode<Profile>(saved)?
+    assert valid_profile(restored) && restored.account == original.account && restored.paid
+    assert restored.day == 31 && cadence(restored.refresh) == 0
+    assert cadence(0) == 60 && cadence(1) == 300 && cadence(2) == 900
+    restored.day = 0
+    assert !valid_profile(restored)
+}
+
+test "refresh preserves account details and removes invalid breakdown pages" {
+    let a = App { page: .Details, tab: 3, group_offset: 12 }
+    accept(mut a, sample(ONE_DAY, "", 1798460400, false))
+    assert a.page == .Details && a.tab == 3
+    assert a.group_offset == 0
+    accept(mut a, Snapshot { detailed: false })
+    assert a.tab == 0 && a.page == .Details
+}
+
+test "switch Worker then return to the account without mixing the two" {
+    let a = App { page: .Overview, offset: 3 }
+    accept(mut a, sample(ONE_HOUR, "edge-auth", 1798460400, true))
+    assert a.page == .Details && a.snapshot.worker == "edge-auth"
+    assert a.offset == 3
+    accept(mut a, sample(ONE_HOUR, "", 1798460400, true))
+    assert a.page == .Overview && a.offset == 3
+    accept(mut a, Snapshot {})
+    assert a.offset == 0
+}
+
+test "directed error messages for offline, rate-limited and revoked sessions" {
+    assert http_error(403) == explain(.Access)
+    assert http_error(429) == explain(.Limit)
+    assert http_error(0).contains("connection")
+    assert http_error(-1).contains("Keychain")
+}
+
+test "each preview range keeps the same billing usage and correct Worker totals" {
+    let now: i64 = 1798460400
+    for range in 0..4 {
+        let s = sample(range.to_i32(), "", now, false)
+        let n: f64 = 0.0
+        for worker in s.workers { n += worker.stats.requests }
+        assert s.stats.requests == n
+        assert s.usage.requests == 34382.0
+        assert !s.points.is_empty()
+        let requests: f64 = 0.0
+        for row in s.codes { requests += row.requests }
+        assert requests == s.stats.requests
+    }
+}
+
+test "legacy profiles preserve settings and never opt in automatically" {
+    let p = std.json.decode<Profile>(r#"{"account":"0123456789abcdef0123456789abcdef","paid":true,"day":5,"refresh":2,"display":1}"#)?
+    assert p.paid && !p.watch && p.refresh == 2 && p.appearance == 0
+}
+
+test "appearance survives restart and invalid choices are rejected" {
+    let p = Profile { account: "0123456789abcdef0123456789abcdef" }
+    for choice in 0..3 {
+        p.appearance = choice.to_i32()
+        let saved = std.json.decode<Profile>(std.json.encode(p))?
+        assert valid_profile(saved) && saved.appearance == p.appearance
+    }
+    p.appearance = 3
+    assert !valid_profile(p)
+    p.appearance = -1
+    assert !valid_profile(p)
+}
+
+test "metadata display decoding ignores internal scheduling fields" {
+    let h = std.json.decode<History>(r#"{"checked":22,"error":"","rows":[{"state":2,"at":20,"name":"api","detail":"main","started":17}]}"#)?
+    assert h.rows.len() == 1 && h.rows[0].name == "api"
+    assert phase(h.rows[0].state) == "Building" && ago(h.checked, h.rows[0].at) == "2s"
+}
+
+test "Worker search, error order and returning snapshot" {
+    let a = App { page: .All, by_error: true, filter: " EDGE " }
+    a.snapshot = sample(ONE_DAY, "", 1798460400, false)
+    let filtered = worker_indices(a)
+    assert filtered.len() == 1 && a.snapshot.workers[filtered[0]].name == "edge-auth"
+    a.filter = ""
+    assert a.snapshot.workers[worker_indices(a)[0]].name == "link-preview"
+    accept(mut a, sample(ONE_DAY, "api-gateway", 1798460412, false))
+    assert a.page == .Details && a.cache.workers.len() == 5 && a.cache.now == 1798460400
+}

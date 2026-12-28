@@ -1,0 +1,259 @@
+namespace cloudy
+
+// Keep quota reads independent of the selected Worker and traffic window.
+// No variables are interpreted as GraphQL syntax. Script names are JSON strings.
+@derive(std.Json)
+struct Payload { query: str }
+
+struct Query {
+    profile: Profile
+    range: i32
+    worker: str
+    now: i64
+    // 0 = complete, 1 = no extended fields, 2 = baseline Analytics fields.
+    level: i32 = 0
+}
+
+priv fn dataset(alias: str, limit: u64, start: i64, end: i64, worker: str, fields: str) -> str {
+    let filter = "datetime_geq: \"${iso(start)}\", datetime_lt: \"${iso(end)}\""
+    if !worker.is_empty() {
+        filter.push(", scriptName: ${std.json.encode(worker)}")
+    }
+    "$alias: workersInvocationsAdaptive(limit: $limit, filter: { $filter }) { $fields } "
+}
+
+fn request(q: Query) -> str {
+    let body = "query Cloudy { viewer { accounts(filter: { accountTag: ${std.json.encode(q.profile.account)} }) { "
+    let start = q.now - interval(q.range)
+    let cpu = if q.level < 2 { " cpuTimeUs" } else { "" }
+    let extra = if q.level == 0 { " responseBodySize clientDisconnects" } else { "" }
+    let wall = if q.level == 0 { " wallTimeP50 wallTimeP99" } else { "" }
+    let metrics = "sum { requests errors subrequests$cpu$extra } quantiles { cpuTimeP50 cpuTimeP99$wall }"
+    body.push(dataset("total", 1, start, q.now, q.worker, metrics))
+    if q.worker.is_empty() {
+        body.push(dataset("scripts", 1000, start, q.now, "", "dimensions { scriptName } sum { requests errors }"))
+    }
+    if q.level == 0 {
+        body.push(dataset("events", 1000, start, q.now, q.worker, "dimensions { eventType status } sum { requests }"))
+        body.push(dataset("codes", 1000, start, q.now, q.worker, "dimensions { httpResponseStatus } sum { requests }"))
+    }
+    let field = match bucket(q.range) { 60 => "datetimeMinute", 3600 => "datetimeHour", _ => "datetimeFifteenMinutes" }
+    body.push(dataset("trend", 200, start, q.now, q.worker, "dimensions { slot: $field } sum { requests }"))
+    let cycle = period(q.profile, q.now)
+    let part = cycle.start
+    let i: u64 = 0
+    while part < q.now {
+        let end = std.num.min(part + 7 * 86400, q.now)
+        body.push(dataset("usage$i", 1, part, end, "", "sum { requests$cpu }"))
+        i += 1
+        part = end
+    }
+    // Leave headroom under the GraphQL node cap in long billing cycles.
+    if q.worker.is_empty() && q.level == 0 && i <= 4 {
+        body.push(dataset("recent", 1000, q.now - 300, q.now, "", "dimensions { scriptName } sum { requests }"))
+        if i <= 3 {
+            let stop = q.now / 60 * 60
+            body.push(dataset("pulse", 1000, stop - 900, stop, "", "dimensions { scriptName slot: datetimeMinute } sum { requests }"))
+        }
+    }
+    body.push("} } }")
+    std.json.encode(Payload { query: body })
+}
+
+@derive(Copy)
+enum Problem { Access, Denied, Fields, Range, Limit, Invalid, Other }
+
+fn explain(e: Problem) -> str {
+    match e {
+        .Access => "Check your account ID and token. Grant Account Analytics → Read for this account.",
+        .Denied => "Cloudflare denied access. Check the token’s account scope and Analytics Read permission.",
+        .Fields => "These metrics aren’t available for this account.",
+        .Range => "Cloudflare rejected this time range. Check the plan and try a shorter range.",
+        .Limit => "Cloudflare’s rate limit was reached. Try again in a few minutes.",
+        .Invalid => "Incomplete analytics response. Please refresh.",
+        .Other => "Cloudflare couldn’t return Workers metrics. Check Analytics Read access and try again."
+    }
+}
+
+priv fn problem(message: str) -> Problem {
+    let m = std.text.ascii_lower_str(message)
+    if m.contains("rate limit") || m.contains("too many") { return .Limit }
+    if m.contains("duration") || m.contains("older than") || m.contains("time range") { return .Range }
+    if m.contains("field") || m.contains("cputimeus") || m.contains("walltime") ||
+        m.contains("httpresponsestatus") || m.contains("eventtype") ||
+        m.contains("responsebodysize") || m.contains("clientdisconnects") { return .Fields }
+    if m.contains("auth") || m.contains("token") || m.contains("account") || m.contains("permission") { return .Access }
+    if m.contains("access") || m.contains("forbidden") { return .Denied }
+    .Other
+}
+
+priv fn number(c: std.json.Cursor, name: str) -> f64 fails { std.json.Bad, Problem } {
+    let n = c.field(name)?.as_f64()?
+    if !std.f64.is_finite(n) || n < 0.0 || n > 1.0e22 { fail .Invalid }
+    n
+}
+
+priv fn total(account: std.json.Cursor, level: i32) -> Metrics fails { std.json.Bad, Problem } {
+    let rows = account.field("total")?
+    let .Some(row) = rows.next_elem()? else { return Metrics {} }
+    let sum = row.field("sum")?
+    let m = Metrics {
+        requests: number(sum, "requests")?
+        errors: number(sum, "errors")?
+        subrequests: number(sum, "subrequests")?
+    }
+    if level < 2 { m.cpu = number(sum, "cpuTimeUs")? / 1000.0 }
+    if level == 0 {
+        m.bytes = number(sum, "responseBodySize")?
+        m.disconnects = number(sum, "clientDisconnects")?
+    }
+    if m.requests > 0.0 {
+        let quant = row.field("quantiles")?
+        m.p50 = number(quant, "cpuTimeP50")? / 1000.0
+        m.p99 = number(quant, "cpuTimeP99")? / 1000.0
+        if level == 0 {
+            m.wall50 = number(quant, "wallTimeP50")? / 1000.0
+            m.wall99 = number(quant, "wallTimeP99")? / 1000.0
+        }
+    }
+    m
+}
+
+fn first_slot(now: i64, range: i32) -> i64 {
+    let size = bucket(range)
+    (now - interval(range)) / size * size
+}
+
+priv fn count_category(mut list: Vec<Category>, name: str, count: f64) {
+    for row in mut list {
+        if row.name == name { row.requests += count; return }
+    }
+    list.push(Category { name: name.clone(), requests: count })
+}
+
+priv fn sort_categories(mut list: Vec<Category>) {
+    list.sort_by { a, b =>
+        if a.requests > b.requests { .Less }
+        else if a.requests < b.requests { .Greater }
+        else { a.name.cmp(b.name) }
+    }
+}
+
+priv fn breakdown(mut s: Snapshot, account: std.json.Cursor) fails { std.json.Bad, Problem } {
+    let events = account.field("events")?
+    while events.next_elem()? is .Some(row) {
+        let d = row.field("dimensions")?
+        let requests = number(row.field("sum")?, "requests")?
+        count_category(mut s.triggers, d.field("eventType")?.as_str()?, requests)
+        count_category(mut s.outcomes, d.field("status")?.as_str()?, requests)
+    }
+    let codes = account.field("codes")?
+    while codes.next_elem()? is .Some(row) {
+        let code = row.field("dimensions")?.field("httpResponseStatus")?.as_u64()?
+        let label = if code == 0 { "No HTTP status" } else { "HTTP $code" }
+        count_category(mut s.codes, label, number(row.field("sum")?, "requests")?)
+    }
+    sort_categories(mut s.triggers)
+    sort_categories(mut s.outcomes)
+    sort_categories(mut s.codes)
+}
+
+// A truncated group is unknown rather than zero. Never synthesize a sparkline.
+priv fn recent_activity(mut s: Snapshot, account: std.json.Cursor) fails { std.json.Bad, Problem } {
+    let .Some(rows) = account.opt_field("recent")? else { return }
+    let positions = Map.new<str, u64>()
+    for i in 0..s.workers.len() { positions.insert(s.workers[i].name.clone(), i) }
+    let recent = rows
+    let count: u64 = 0
+    let total: f64 = 0.0
+    while recent.next_elem()? is .Some(row) {
+        let name = row.field("dimensions")?.field("scriptName")?.as_str()?
+        let value = number(row.field("sum")?, "requests")?
+        if positions.lookup(name) is .Some(i) { s.workers[i].recent = value }
+        total += value
+        count += 1
+    }
+    if count < 1000 { s.recent = total }
+    let .Some(series) = account.opt_field("pulse")? else { return }
+    let points = series
+    let start = s.now / 60 * 60 - 900
+    count = 0
+    while points.next_elem()? is .Some(row) {
+        count += 1
+        let d = row.field("dimensions")?
+        let name = d.field("scriptName")?.as_str()?
+        let .Some(i) = positions.lookup(name) else { continue }
+        if i >= 4 { continue }
+        let label = d.field("slot")?.as_str()?
+        let stamp = std.time.parse_rfc3339(label) catch { std.Malformed { .. } => fail .Invalid }
+        let slot = (stamp.ns / 1000000000 - start) / 60
+        if slot < 0 || slot >= 15 { continue }
+        if s.workers[i].spark.is_empty() { s.workers[i].spark = Vec.filled<f64>(15, 0.0) }
+        s.workers[i].spark[slot.to_u64()] += number(row.field("sum")?, "requests")?
+    }
+    if count >= 1000 { for w in mut s.workers { w.spark.clear() } }
+}
+
+priv fn assemble(q: Query, source: [u8]) -> Snapshot fails { std.json.Bad, Problem } {
+    let root = std.json.Cursor.new(source)
+    if root.opt_field("errors")? is .Some(errors) {
+        let items = errors; if items.next_elem()? is .Some(err) {
+            fail problem(err.field("message")?.as_str()?)
+        }
+    }
+    let accounts = root.field("data")?.field("viewer")?.field("accounts")?
+    let .Some(account) = accounts.next_elem()? else { fail .Access }
+    let result = Snapshot {
+        now: q.now, range: q.range, worker: q.worker.clone()
+        stats: total(account, q.level)?, detailed: q.level == 0, has_cpu: q.level < 2
+    }
+    if result.detailed { breakdown(mut result, account)? }
+    let start = period(q.profile, q.now).start
+    let i: u64 = 0
+    while start < q.now {
+        let rows = account.field("usage$i")?
+        if rows.next_elem()? is .Some(row) {
+            let sum = row.field("sum")?
+            result.usage.requests += number(sum, "requests")?
+            if result.has_cpu { result.usage.cpu += number(sum, "cpuTimeUs")? / 1000.0 }
+        }
+        start += 7 * 86400
+        i += 1
+    }
+    if q.worker.is_empty() {
+        let scripts = account.field("scripts")?
+        while scripts.next_elem()? is .Some(row) {
+            let name = row.field("dimensions")?.field("scriptName")?.as_str()?
+            if name.is_empty() { continue }
+            let sum = row.field("sum")?
+            let stats = Metrics { requests: number(sum, "requests")?, errors: number(sum, "errors")? }
+            result.workers.push(Worker { name, stats })
+        }
+        result.workers.sort_by { a, b =>
+            if a.stats.requests > b.stats.requests { .Less }
+            else if a.stats.requests < b.stats.requests { .Greater }
+            else { a.name.cmp(b.name) }
+        }
+    }
+    if q.worker.is_empty() && q.level == 0 && i <= 4 { recent_activity(mut result, account)? }
+    let base = first_slot(q.now, q.range)
+    let step = bucket(q.range)
+    result.points = Vec.filled<f64>(((q.now - 1 - base) / step + 1).to_u64(), 0.0)
+    let trend = account.field("trend")?
+    while trend.next_elem()? is .Some(row) {
+        let slot = row.field("dimensions")?.field("slot")?.as_str()?
+        let t = std.time.parse_rfc3339(slot) catch { std.Malformed { .. } => fail .Invalid }
+        let second = t.ns / 1000000000
+        if second >= base && second < q.now {
+            result.points[((second - base) / step).to_u64()] += number(row.field("sum")?, "requests")?
+        }
+    }
+    result
+}
+
+fn parse(q: Query, source: [u8]) -> Snapshot fails { Problem } {
+    assemble(q, source) catch {
+        std.json.Bad { .. } => fail .Invalid
+        _ => ?
+    }
+}
