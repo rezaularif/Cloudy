@@ -117,6 +117,43 @@ static void testUpdates(void) {
     updates=nil;
 }
 
+// Exercise AppKit's actual initial field editor on a recreated Settings panel.
+// Only use local dummy fields, including an unsaved change in each one.
+static void testSettingsFocus(void) {
+    // A new connection should still start with the blank ID ready for typing.
+    cloudy_begin(440,0);
+    cloudy_input("",0,100,0);
+    cloudy_finish();
+    cloudy_show();
+    assert(account.currentEditor);
+    dismissPanel();
+    cloudy_clear();
+    for(int pass=0;pass<2;pass++) {
+        cloudy_begin(440,0);
+        cloudy_input(testID,32,100,1);
+        cloudy_finish();
+        cloudy_show();
+        assert(panel.visible);
+        assert(!account.currentEditor && !secret.currentEditor);
+        if (pass) {
+            assert([account.stringValue isEqual:@"draft account"]);
+            assert([secret.stringValue isEqual:@"draft token"]);
+        } else {
+            account.stringValue=@"draft account";
+            secret.stringValue=@"draft token";
+        }
+        [panel selectNextKeyView:nil];
+        assert(account.currentEditor);
+        [account.currentEditor insertTab:nil];
+        assert(secret.currentEditor);
+        assert([panel makeFirstResponder:account]);
+        [account selectText:nil];
+        assert(account.currentEditor.selectedRange.length==account.stringValue.length);
+        dismissPanel();
+    }
+    cloudy_clear();
+}
+
 int main(void) { @autoreleasepool {
     // The test binary has its own defaults domain. Never replace an existing profile.
     keyService=[@"app.cloudy.tests." stringByAppendingString:NSUUID.UUID.UUIDString];
@@ -140,6 +177,7 @@ int main(void) { @autoreleasepool {
     cloudy_begin(451,4);assert(search.superview==root && [search.stringValue isEqual:@"worker"]);
     cloudy_begin(500,1);assert(!search && !root.subviews.count);
     mode=0;
+    testSettingsFocus();
     cloudy_appearance(2);assert([NSApp.appearance.name isEqual:NSAppearanceNameDarkAqua]);
     cloudy_appearance(1);assert([NSApp.appearance.name isEqual:NSAppearanceNameAqua]);
     cloudy_appearance(0);assert(NSApp.appearance==nil);
@@ -190,6 +228,6 @@ int main(void) { @autoreleasepool {
     cloudy_schedule(1);
     assert(cloudy_event()==-1);
     cloudy_schedule(0);
-    puts("Native bridge passed: input, request, Keychain, preferences, cancellation, timer, disconnect, optional build status, deployment checks, permission denial, silent updater failures, single-click restart.");
+    puts("Native bridge passed: Settings focus, input, request, Keychain, preferences, cancellation, timer, disconnect, optional build status, deployment checks, permission denial, silent updater failures, single-click restart.");
     return 0;
 }}

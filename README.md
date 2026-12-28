@@ -70,7 +70,7 @@ open build/Cloudy.app
 For a fork, set `CLOUDY_UPDATE_REPOSITORY=owner/repo` and `CLOUDY_UPDATE_PUBLIC_KEY` to your own Sparkle public key before building. Set `CLOUDY_UPDATE_REPOSITORY=` to omit the updater. The repository and public key are embedded at build time. Keep the same signing team, app identifier and update key for successive releases. Never put private keys in source control.
 
 1. Run `sdk=$(sh tools/sparkle.sh)` and `"$sdk/bin/generate_keys" --account app.cloudy.workers` once to provision a signing key in Keychain. The default signing account is `app.cloudy.workers`. Override it with `SPARKLE_ACCOUNT` if needed.
-2. Increase both version fields in `macos/Info.plist`. Run `./test.sh`, then `./build.sh --dmg` with a Developer ID Application identity.
+2. In `macos/Info.plist`, set `CFBundleShortVersionString` to the public version and increase `CFBundleVersion` for every build you distribute. Sparkle uses the internal build number to order updates, even when the public version starts over. Run `./test.sh`, then `./build.sh --dmg` with a Developer ID Application identity.
 3. Use `xcrun notarytool store-credentials Cloudy` to save a notary profile, or supply an existing profile name through `NOTARY_PROFILE`. Run `tools/prepare-release.sh` to submit the DMG, staple and validate the ticket, then sign the final image and feed.
 4. Publish `Cloudy.dmg` and `appcast.xml` from the matching `build/releases/v<version>/` directory together in a stable GitHub Release tagged `v<version>`. Leave the filenames unchanged. Do not edit the signed feed. Check the update from an older installed copy.
 

@@ -24,6 +24,7 @@ static void dismissPanel(void);
 static void placePanel(void);
 static NSTextField *account;
 static NSSecureTextField *secret;
+static BOOL editingSavedAccount;
 static NSTimer *timer;
 static NSURLSession *session;
 static NSURLSessionDataTask *task;
@@ -200,6 +201,10 @@ void cloudy_show(void) { @autoreleasepool {
     [viewport.contentView scrollToPoint:NSZeroPoint];
     placePanel();
     [panel makeKeyAndOrderFront:nil];
+    // On a newly created panel AppKit selects the first editable field.
+    // Keep Settings neutral without changing the tab order or either draft.
+    if (page==0 && editingSavedAccount && (account.currentEditor || secret.currentEditor))
+        [panel makeFirstResponder:nil];
     if(!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion){
         CABasicAnimation *fade=[CABasicAnimation animationWithKeyPath:@"opacity"];
         fade.fromValue=@.45;fade.toValue=@1;fade.duration=.12;
@@ -479,6 +484,7 @@ static void configureField(NSTextField *v,NSString *placeholder,NSString *label)
     [v setAccessibilityLabel:label];
 }
 void cloudy_input(const void *s,size_t n,int y,int saved) { @autoreleasepool {
+    editingSavedAccount=saved!=0;
     if (!account) {
         account=[NSTextField new];secret=[NSSecureTextField new];
         configureField(account,@"32-character account ID",@"Cloudflare account ID");

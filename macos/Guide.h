@@ -1,5 +1,7 @@
 // The browser can take focus while this floating, non-modal guide stays visible.
 static CGFloat guideStep(NSInteger i) {return 561-83*i-(i==4?75:0);}
+// Illustrate the checked permission in Cloudflare. It is not a local toggle.
+static NSRect readExample(void) {return NSMakeRect(253,224,75,35);}
 @interface GuideCard : NSView
 @end
 @implementation GuideCard
@@ -7,7 +9,13 @@ static CGFloat guideStep(NSInteger i) {return 561-83*i-(i==4?75:0);}
 - (void)drawRect:(NSRect)dirty {
     fill(dirty,0,ink(6));
     for(NSInteger i=0;i<5;i++)fill(NSMakeRect(19,guideStep(i)-3,24,24),12,ink(14));
-    fill(NSMakeRect(51,226,283,31),8,ink(9));
+    fill(NSMakeRect(51,219,283,45),8,ink(9));
+    NSRect control=readExample();
+    fill(control,7,rgb(0xe5e5e5));
+    fill(NSInsetRect(control,1,1),6,NSColor.whiteColor);
+    NSRect box=NSMakeRect(NSMinX(control)+7,NSMidY(control)-10,20,20);
+    fill(box,6,rgb(0x080808));
+    drawIcon(@"check",NSInsetRect(box,3,3),5);
 }
 @end
 static void closeGuide(void){[guide orderOut:nil];}
@@ -24,7 +32,7 @@ static void prepareGuide(void) {
             @[@"Create a token",@"In Cloudflare, click Create token. Name it Cloudy Monitor."],
             @[@"Choose an account policy",@"Select Start from scratch, then Start with an Account policy."],
             @[@"Limit access to one account",@"Keep Include. Replace All accounts with the account you want to monitor."],
-            @[@"Allow analytics",@"Expand Analytics & Logs, or search for Account Analytics. Select Read only."],
+            @[@"Allow analytics",@"Open Analytics & Logs or search for Account Analytics. Check Read in Cloudflare."],
             @[@"Copy your token",@"Continue to summary → Create token. Paste the new token into Cloudy."]];
         for(NSInteger i=0;i<5;i++) {
             CGFloat y=guideStep(i);
@@ -38,12 +46,14 @@ static void prepareGuide(void) {
             [guide.contentView addSubview:body];
         }
         NSTextField *sample=[NSTextField labelWithString:@"Account Analytics"];
-        NSTextField *read=[NSTextField labelWithString:@"✓ Read"];
-        read.frame=NSMakeRect(236,231,85,20);read.alignment=NSTextAlignmentRight;read.font=typeface(13,1);read.textColor=ink(17);
+        sample.frame=NSMakeRect(61,231,184,20);sample.font=typeface(13,1);sample.textColor=ink(17);[guide.contentView addSubview:sample];
+        NSTextField *read=[NSTextField labelWithString:@"Read"];
+        read.font=typeface(14,0);read.textColor=rgb(0x171717);[read sizeToFit];
+        [read setFrameOrigin:NSMakePoint(NSMinX(readExample())+31,round(NSMidY(readExample())-NSHeight(read.frame)/2))];
+        [read setAccessibilityLabel:@"Read selected in Cloudflare"];
         [guide.contentView addSubview:read];
-        sample.frame=NSMakeRect(61,231,264,20);sample.font=typeface(13,1);sample.textColor=ink(17);[guide.contentView addSubview:sample];
         NSTextField *builds=[NSTextField wrappingLabelWithString:@"Optional for build status only\nWorkers → Metadata Read-Only"];
-        builds.frame=NSMakeRect(51,178,294,40);builds.font=typeface(12,0);builds.textColor=NSColor.secondaryLabelColor;
+        builds.frame=NSMakeRect(51,173,294,40);builds.font=typeface(12,0);builds.textColor=NSColor.secondaryLabelColor;
         [guide.contentView addSubview:builds];
         for(int i=0;i<2;i++){
             CloudButton *b=[[CloudButton alloc] initWithFrame:NSMakeRect(19+i*167,33,157,36)];
