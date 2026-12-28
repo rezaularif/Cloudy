@@ -100,7 +100,7 @@ priv fn setup(a: App) needs { Mac } {
     if saved {
         text("Appearance", 22, prefs - 32, 150, 13, 0, 0)
         Mac.segment("System|Light|Dark", 195, prefs - 37, 183, a.draft.appearance, action(a, APPEARANCE))
-        text("Refresh", 22, prefs + 4, 150, 13, 0, 0)
+        text("Auto-refresh", 22, prefs + 4, 150, 13, 0, 0)
         Mac.select("Every minute|Every 5 minutes|Every 15 minutes|Manual", 195, prefs - 1, 185, a.draft.refresh, action(a, INTERVAL))
         text("Menu bar", 22, prefs + 40, 150, 13, 0, 0)
         let choices = "Icon only|Requests used|Quota used (%)"

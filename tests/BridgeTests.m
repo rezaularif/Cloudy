@@ -154,6 +154,24 @@ static void testSettingsFocus(void) {
     cloudy_clear();
 }
 
+static void testRefreshShortcut(void) {
+    cloudy_begin(380,1);
+    cloudy_symbol("refresh",7,"Refresh",7,321,15,17,0,2);
+    cloudy_finish();
+    cloudy_show();
+    CloudButton *button=(CloudButton *)root.subviews.lastObject;
+    assert([button.toolTip containsString:@"⌘R"]);
+    NSEvent *key=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+        modifierFlags:NSEventModifierFlagCommand timestamp:0 windowNumber:panel.windowNumber
+        context:nil characters:@"r" charactersIgnoringModifiers:@"r" isARepeat:NO keyCode:15];
+    assert([panel performKeyEquivalent:key]);
+    assert(events.count==1 && cloudy_event()==2);
+    button.enabled=NO;
+    [panel performKeyEquivalent:key];
+    assert(!events.count);
+    dismissPanel();
+}
+
 int main(void) { @autoreleasepool {
     // The test binary has its own defaults domain. Never replace an existing profile.
     keyService=[@"app.cloudy.tests." stringByAppendingString:NSUUID.UUID.UUIDString];
@@ -178,6 +196,7 @@ int main(void) { @autoreleasepool {
     cloudy_begin(500,1);assert(!search && !root.subviews.count);
     mode=0;
     testSettingsFocus();
+    testRefreshShortcut();
     cloudy_appearance(2);assert([NSApp.appearance.name isEqual:NSAppearanceNameDarkAqua]);
     cloudy_appearance(1);assert([NSApp.appearance.name isEqual:NSAppearanceNameAqua]);
     cloudy_appearance(0);assert(NSApp.appearance==nil);
@@ -228,6 +247,6 @@ int main(void) { @autoreleasepool {
     cloudy_schedule(1);
     assert(cloudy_event()==-1);
     cloudy_schedule(0);
-    puts("Native bridge passed: Settings focus, input, request, Keychain, preferences, cancellation, timer, disconnect, optional build status, deployment checks, permission denial, silent updater failures, single-click restart.");
+    puts("Native bridge passed: Settings focus, refresh shortcut, input, request, Keychain, preferences, cancellation, timer, disconnect, optional build status, deployment checks, permission denial, silent updater failures, single-click restart.");
     return 0;
 }}

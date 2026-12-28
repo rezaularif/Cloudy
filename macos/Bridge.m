@@ -426,7 +426,12 @@ void cloudy_symbol(const void *s,size_t n,const void *hint,size_t hn,int x,int y
     b.bordered=NO; b.title=@""; b.image=symbol;b.imagePosition=NSImageOnly;b.contentTintColor=ink(tint);
     b.toolTip=text; [b setAccessibilityLabel:text];
     target(b,code);
-    if([name isEqual:@"refresh"])animateRefresh(b);
+    if([name isEqual:@"refresh"]){
+        b.keyEquivalent=@"r";
+        b.keyEquivalentModifierMask=NSEventModifierFlagCommand;
+        b.toolTip=[text stringByAppendingString:@" (⌘R)\nChecking metrics doesn’t use your Workers request allowance."];
+        animateRefresh(b);
+    }
 }}
 void cloudy_link_button(const void *s,size_t n,const void *icon,size_t len,int x,int y,int w,int leading,int code) { @autoreleasepool {
     CloudButton *b=[[CloudButton alloc] initWithFrame:NSMakeRect(x,y,w,28)];
