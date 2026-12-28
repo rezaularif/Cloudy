@@ -446,7 +446,11 @@ void cloudy_button(const void *s,size_t n,int x,int y,int w,int h,int style,int 
     b.bordered=NO; b.style=style;b.title=string(s,n);
     if (style==1 && code) b.keyEquivalent=@"\r";
     if (code==1) b.toolTip=@"Quit Cloudy (⌘Q)";
-    if (style==6 && code) b.toolTip=[NSString stringWithFormat:@"Restart Cloudy to use version %@",updates.version?:@"pending"];
+    if (style==6 && code) {
+        b.toolTip=updates.version.length ? [NSString stringWithFormat:@"Install %@ and restart Cloudy",updates.version]
+                                         : @"Install the update and restart Cloudy";
+        [b setAccessibilityHelp:b.toolTip];
+    }
     if (style==5 && [b.title hasPrefix:@"View "]) b.toolTip=[b.title substringFromIndex:5];
     [b setAccessibilityLabel:b.title];
     target(b,code);

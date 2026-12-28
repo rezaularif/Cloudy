@@ -85,7 +85,7 @@ fn captures(mut a: App) needs { Mac } {
     Mac.capture("UpdateReady")
     a.update = 2
     render(a, now)
-    Mac.capture("Restarting")
+    Mac.capture("Updating")
     a.update = 0
     a.snapshot = sample(HALF_HOUR, "", now, false)
     render(a, now)

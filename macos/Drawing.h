@@ -273,13 +273,16 @@ typedef void (^Paint)(BOOL dark);
     if (_style==6) {
         BOOL night=darkAppearance(self.effectiveAppearance);
         NSColor *base=night ? rgb(active?0x88edb6:0x64dea3) : rgb(active?0x06663f:0x08784a);
-        fill(self.bounds,NSHeight(self.bounds)/2,self.enabled?base:ink(15));
+        // Keep the full 28pt click area around the compact 20pt indicator.
+        NSRect pill=NSInsetRect(self.bounds,0,4);
+        fill(pill,NSHeight(pill)/2,self.enabled?base:ink(15));
         NSColor *fg=self.enabled?(night?rgb(0x07391f):NSColor.whiteColor):ink(3);
         NSDictionary *attrs=@{NSForegroundColorAttributeName:fg,
-            NSFontAttributeName:[NSFont systemFontOfSize:12 weight:NSFontWeightSemibold]};
-        CGFloat x=round((NSWidth(self.bounds)-[self.title sizeWithAttributes:attrs].width-19)*.5);
-        drawIcon(self.enabled?@"check":@"loader",NSMakeRect(x,6,14,14),self.enabled?(night?6:5):3);
-        [self.title drawAtPoint:NSMakePoint(x+19,5) withAttributes:attrs];
+            NSFontAttributeName:[NSFont systemFontOfSize:11 weight:NSFontWeightSemibold]};
+        NSSize size=[self.title sizeWithAttributes:attrs];
+        CGFloat x=round((NSWidth(pill)-size.width-17)*.5);
+        drawIcon(self.enabled?@"inbox-arrow-down":@"loader",NSMakeRect(x,NSMidY(pill)-7,14,14),self.enabled?(night?6:5):3);
+        [self.title drawAtPoint:NSMakePoint(x+17,round(NSMidY(pill)-size.height/2)) withAttributes:attrs];
         return;
     }
     if (_style==1) {

@@ -31,6 +31,8 @@ The navigation test opens All metrics, returns to the dashboard, opens Activity 
 
 ## Update build checks
 
+Cloudy 0.0.3 (build 8) prepared the offline dashboard layout in **1.56 ms** on an M4 Pro. Across three runs of 100 layouts each, the per-layout averages were 1.556, 1.552 and 1.572 ms. The median was 1.556 ms. Parsing a 128-Worker response averaged 56 µs in each run. These timings exclude drawing, network latency and live update checks.
+
 The 1.2.0 suite includes 20 Blood tests and native checks for an unavailable feed, a single restart action and recovery after an aborted installation. With the update controls included in the 1.1.0 baseline, the three offline layout runs measured 1.565, 1.589 and 1.567 ms. Parsing 128 Workers took 57, 57 and 56 µs. The offline benchmark skips the live Sparkle service.
 
 ## Repeat locally

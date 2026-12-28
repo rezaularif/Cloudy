@@ -41,7 +41,7 @@ Cloudy queries Cloudflare's management APIs directly. A refresh never invokes yo
 
 ## Automatic updates
 
-Official builds check for a new signed release in the background. A green **✓ Restart** button appears once Cloudy has downloaded, verified and prepared an update. One click relaunches Cloudy. You can keep monitoring and let the update finish on normal quit instead. Settings shows the installed version. A missing release, unreachable feed or failed check leaves the dashboard alone.
+Official builds check for a new signed release in the background. Once Cloudy has downloaded and verified an update, a green **Click to update** button appears beside the refresh arrow. Hover over it to see the new version. Click once to install the update and restart Cloudy. The button reads **Updating…** until Cloudy closes. You can also keep monitoring and let the update finish when you quit. Settings shows the installed version. A missing release, unreachable feed or failed check leaves the dashboard alone.
 
 Cloudy uses [Sparkle](https://sparkle-project.org/) to check the latest stable GitHub Release, normally every four hours. The signed feed is bound to this app and the downloaded disk image must have a valid update signature before extraction. An ordinary branch push does not update installed copies.
 

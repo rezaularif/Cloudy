@@ -29,8 +29,10 @@ priv fn header(a: App) needs { Mac } {
     }
     if !a.preview && (a.page == .Overview || (a.page == .Connect && a.profile.account.is_empty())) {
         let edge: i32 = if a.page == .Overview { 311 } else { 284 }
-        if a.update == 1 { Mac.button("Restart", edge - 85, 16, 85, 26, 6, RESTART) }
-        else if a.update == 2 { Mac.button("Restarting…", edge - 111, 16, 111, 26, 6, 0) }
+        if a.update == 1 || a.update == 2 {
+            let ready = a.update == 1
+            Mac.button(if ready { "Click to update" } else { "Updating…" }, edge - 112, 15, 112, 28, 6, if ready { RESTART } else { 0 })
+        }
     }
     if a.preview {
         if a.page == .Overview { Mac.segment("Free|Paid", 213, 16, 102, flag(paid(a)), PLAN) }
