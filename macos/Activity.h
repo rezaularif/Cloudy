@@ -1,6 +1,7 @@
 // Read-only, opt-in Workers Builds watcher. Keep API payloads (which may
 // include repository metadata) off the UI queue. Retain only display fields.
 typedef NS_ENUM(NSInteger, Phase) { Queued=1, Building, Deployed, Failed, Passed, Cancelled, Rollout, Skipped };
+static const NSInteger successSeconds=5;
 static NSString *phaseName(NSInteger p) {
     return @[@"",@"Queued",@"Building",@"Deployed",@"Build failed",@"Build passed",@"Canceled",@"Rolling out",@"Skipped"][p];
 }
@@ -15,7 +16,9 @@ static NSDictionary *buildEntry(NSString *name,NSDictionary *build) {
     if([status isEqual:@"queued"])phase=Queued;
     else if([status isEqual:@"running"] || [status isEqual:@"initializing"]){
         phase=Building;
-        if(epoch(build[@"running_on"]))when=epoch(build[@"running_on"]);
+        // Both API states share one Building label. Keep the same start
+        // time when execution begins, excluding time spent in the queue.
+        when=epoch(build[@"initializing_on"])?:epoch(build[@"running_on"])?:when;
     } else if([status isEqual:@"stopped"]){
         if([outcome isEqual:@"success"])phase=Passed;
         else if([outcome isEqual:@"fail"]||[outcome isEqual:@"failed"])phase=Failed;
@@ -67,11 +70,11 @@ static NSDictionary *statusEntry(NSArray *rows,NSInteger now){
 @property(strong) NSURLSessionDataTask *request;
 @property(strong) NSTimer *poll,*expire;
 @property(strong) NSMutableDictionary *builds,*deploys,*checked;
-@property(strong) NSDictionary *names;
+@property(strong) NSDictionary *names,*lastSuccess;
 @property(strong) NSMutableArray *jobs;
 @property(strong) NSMutableOrderedSet *due;
-@property BOOL automatic,running,denied;
-@property NSInteger catalogAt,lastCheck,lastFull;
+@property BOOL automatic,running,denied,needsToken;
+@property NSInteger catalogAt,lastCheck,lastFull,watchStarted;
 @property(copy) NSString *problem;
 @end
 static BuildMonitor *monitor;
@@ -82,10 +85,37 @@ static void stopMonitoring(void){
 @implementation BuildMonitor
 - (instancetype)init {
     if((self=[super init])){
+        _watchStarted=(NSInteger)NSDate.date.timeIntervalSince1970;
         _builds=[NSMutableDictionary new];_deploys=[NSMutableDictionary new];_checked=[NSMutableDictionary new];
         _due=[NSMutableOrderedSet new];_jobs=[NSMutableArray new];
     }
     return self;
+}
+- (void)showStatus:(NSDictionary *)current now:(NSInteger)now {
+    int state=[current[@"state"] intValue];
+    NSInteger at=[current[@"at"] integerValue];
+    BOOL success=state==Passed || state==Deployed;
+    if(success){
+        // The poll can arrive well after completion. Give each new result a
+        // full five seconds on screen, without replaying it on refresh.
+        if([current isEqual:_lastSuccess]){
+            if(iconState==state && _expire.valid)return;
+            state=0;
+        }else if(at<=_watchStarted-successSeconds)state=0;
+        else self.lastSuccess=current;
+    }
+    [_expire invalidate];_expire=nil;
+    if(state && (success || !_automatic)){
+        // Manual mode also expires unconfirmed active work and other outcomes.
+        NSInteger ttl=success?successSeconds:state<=Building?120:at+(state==Failed?1800:600)-now;
+        _expire=[NSTimer timerWithTimeInterval:MAX(1,ttl) repeats:NO block:^(NSTimer *t){
+            if(t!=monitor.expire)return;
+            monitor.expire=nil;
+            menuState(0,nil);
+        }];
+        [NSRunLoop.mainRunLoop addTimer:_expire forMode:NSRunLoopCommonModes];
+    }
+    menuState(state,state?[NSString stringWithFormat:@"%@ · %@",current[@"name"],phaseName(state)]:nil);
 }
 - (void)publish {
     NSInteger now=(NSInteger)NSDate.date.timeIntervalSince1970;
@@ -98,27 +128,22 @@ static void stopMonitoring(void){
     }
     [rows addObjectsFromArray:_deploys.allValues];
     NSArray *sorted=sortedEntries(rows);
-    NSDictionary *current=_problem.length?nil:statusEntry(sorted,now);
-    int state=[current[@"state"] intValue];
-    NSString *tip=current?[NSString stringWithFormat:@"%@ · %@",current[@"name"],phaseName(state)]:nil;
-    [self.expire invalidate];self.expire=nil;
-    if(state && !_automatic) {
-        // Manual mode never polls. A stale, unconfirmed running badge must clear too.
-        NSInteger ttl=state<=Building?120:[current[@"at"] integerValue]+(state==Failed?1800:600)-now;
-        self.expire=[NSTimer scheduledTimerWithTimeInterval:MAX(1,ttl) repeats:NO block:^(NSTimer *t){
-            if(t==monitor.expire)menuState(0,nil);
-        }];
-    }
-    menuState(state,tip);
+    [self showStatus:_problem.length?nil:statusEntry(sorted,now) now:now];
     if(sorted.count>160) sorted=[sorted subarrayWithRange:NSMakeRange(0,160)];
-    activityData=[NSJSONSerialization dataWithJSONObject:@{@"rows":sorted,@"error":_problem?:@"",@"checked":@(now)} options:0 error:nil];
+    // The scripts endpoint may silently filter every Worker out for a
+    // restricted token. Only a nonempty catalog can have a build check.
+    BOOL empty=_names && !_names.count && !_problem.length;
+    activityData=[NSJSONSerialization dataWithJSONObject:@{
+        @"rows":sorted,@"error":_problem?:@"",@"checked":@(_names.count && !_problem.length ? now : 0),
+        @"empty_catalog":@(empty),@"access_denied":@(_denied)
+    } options:0 error:nil];
     if(![events containsObject:@(-4)])enqueue(-4);
 }
 - (void)finish {
     self.request=nil;_running=NO;[_jobs removeAllObjects];
     [self publish];
-    if(!_automatic || _denied)return;
-    NSTimeInterval seconds=_problem.length?300:(iconState==1||iconState==2)?15:60;
+    if(!_automatic || _denied || _needsToken)return;
+    NSTimeInterval seconds=(_problem.length || !_names.count)?300:(iconState==Queued||iconState==Building)?15:60;
     __weak BuildMonitor *weakSelf=self;
     _poll=[NSTimer scheduledTimerWithTimeInterval:seconds repeats:NO block:^(NSTimer *t){(void)t;[weakSelf start];}];
     _poll.tolerance=seconds*.1;
@@ -139,7 +164,7 @@ static void stopMonitoring(void){
             _checked[name]=@(modified);
             if(catalog.count>=1000)break;
         }
-        if(!catalog.count && [result count]){self.problem=@"No Worker tags returned. Check metadata access.";return;}
+        if(!catalog.count && [result count]){self.problem=@"No Worker tags. Check Developer Platform → Workers → Metadata Read.";return;}
         NSSet *names=[NSSet setWithArray:catalog.allValues];
         for(NSMutableDictionary *dict in @[_builds,_deploys,_checked])
             for(NSString *key in dict.allKeys)if(![names containsObject:key])[dict removeObjectForKey:key];
@@ -210,9 +235,12 @@ static void stopMonitoring(void){
         NSDictionary *data=code==200 && bytes.length && bytes.length<=8388608?object([NSJSONSerialization JSONObjectWithData:bytes options:0 error:nil]):nil;
         dispatch_async(dispatch_get_main_queue(),^{
             if(monitor!=self)return;
-            if(code==401||code==403){
+            if(code==401){
+                self.needsToken=YES;
+                self.problem=@"Cloudflare rejected the token. Check it in Settings.";
+            } else if(code==403){
                 self.denied=YES;
-                self.problem=@"Enable Workers → Metadata Read-Only, then refresh.";
+                self.problem=@"Enable Developer Platform → Workers → Metadata Read, then refresh.";
             } else if(code==429)self.problem=@"Build checks paused. Cloudflare rate limit reached.";
             else if(code==404 && [job[@"kind"] isEqual:@"deployment"]){ /* not deployed yet */ }
             else if(![data[@"success"] isEqual:@YES] || !data[@"result"])self.problem=@"Build status unavailable. Try refreshing later.";
@@ -224,15 +252,15 @@ static void stopMonitoring(void){
 }
 - (void)start {
     if(_running||self!=monitor)return;
-    [_poll invalidate];_poll=nil;_running=YES;_denied=NO;_problem=nil;
+    [_poll invalidate];_poll=nil;_running=YES;_denied=NO;_needsToken=NO;_problem=nil;
     _lastCheck=(NSInteger)NSDate.date.timeIntervalSince1970;
-    if(!_names || _lastCheck-_catalogAt>=300)[_jobs addObject:@{@"path":@"/workers/scripts",@"kind":@"catalog"}];
+    if(!_names.count || _lastCheck-_catalogAt>=300)[_jobs addObject:@{@"path":@"/workers/scripts",@"kind":@"catalog"}];
     else [self queueBuilds];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
         NSData *token=storedToken();
         dispatch_async(dispatch_get_main_queue(),^{
             if(monitor!=self)return;
-            if(!token.length){self.denied=YES;self.problem=@"Refresh to allow Keychain access.";[self finish];return;}
+            if(!token.length){self.needsToken=YES;self.problem=@"Refresh to allow Keychain access.";[self finish];return;}
             [self next:token remaining:5];
         });
     });

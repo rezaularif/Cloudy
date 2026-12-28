@@ -129,6 +129,7 @@ fn remaining_hint(requests: f64, paid: bool) -> str {
 }
 
 const CPU_LIMIT: f64 = 30000000.0
+const STANDARD_BASE: f64 = 5.0
 
 fn excess(used: f64, included: f64) -> f64 {
     if used > included { used - included } else { 0.0 }
@@ -165,10 +166,35 @@ fn percent(x: f64, total: f64) -> str {
     if total <= 0.0 { return "—" }
     let pct = x * 100.0 / total
     if pct > 0.0 && pct < 0.01 { return "<0.01%" }
+    if x < total && pct > 99.99 { return ">99.99%" }
     let out = ""
     std.text.push_f64_trimmed(mut out, pct, 2)
     out.push("%")
     out
+}
+
+// An invocation that disconnected isn't necessarily an error. Only the
+// actual successful outcomes contribute to this percentage.
+fn outcome_summary(s: Snapshot) -> str {
+    if s.stats.requests == 0.0 { return "No requests" }
+    let total: f64 = 0.0
+    let succeeded: f64 = 0.0
+    for row in s.outcomes {
+        total += row.requests
+        if row.name == "success" { succeeded += row.requests }
+    }
+    if total == 0.0 { return "Outcomes unavailable" }
+    "${percent(succeeded, total)} successful invocations"
+}
+
+// HTTP responses and runtime failures overlap. Never add the two together.
+fn response_summary(s: Snapshot, prefix: str) -> str {
+    if !s.detailed || (s.codes.is_empty() && s.stats.requests > 0.0) { return "Unavailable" }
+    let count: f64 = 0.0
+    for row in s.codes {
+        if row.name.len() == 8 && row.name.starts_with(prefix) { count += row.requests }
+    }
+    "${grouped(count)} · ${percent(count, s.stats.requests)}"
 }
 
 fn ms(value: f64, count: f64) -> str {

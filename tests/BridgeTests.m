@@ -31,10 +31,11 @@ static _Atomic int metadataReads;
         NSString *time=[[NSISO8601DateFormatter new] stringFromDate:NSDate.date];
         id result=nil;
         if(fixtureMode==3)status=403;
+        else if(fixtureMode==6)status=401;
         else if([path isEqual:@"/workers/scripts"]){
-            result=@[@{@"id":@"sample",@"tag":@"abc123",@"modified_on":time}];
+            result=fixtureMode==4?@[]:@[@{@"id":@"sample",@"tag":@"abc123",@"modified_on":time}];
         } else if([path isEqual:@"/builds/builds/latest?external_script_ids=abc123"]){
-            result=@{@"builds":@{@"abc123":@{@"status":fixtureMode==0?@"running":@"stopped",
+            result=@{@"builds":@{@"abc123":@{@"status":fixtureMode==5?@"queued":fixtureMode==0?@"running":@"stopped",
                 @"created_on":time,@"stopped_on":time,@"build_outcome":fixtureMode==1?@"success":@"fail",
                 @"build_trigger_metadata":@{@"branch":@"main",@"commit_message":@"discard this"}}}};
         } else if([path isEqual:@"/workers/scripts/sample/deployments?per_page=1"]){
@@ -85,9 +86,75 @@ static void testPlanDetection(void) {
     assert([projectPlan(@{@"success":@YES,@"result":@[NSNull.null]},200)[@"kind"] isEqual:@3]);
 }
 
+static NSDictionary *activitySnapshot(void) {
+    return [NSJSONSerialization JSONObjectWithData:activityData options:0 error:nil];
+}
+
+static void testEmptyCatalog(void) {
+    // With analytics-only access, Cloudflare can return HTTP 200 and no
+    // scripts. No build lookup occurred, even if a previous pass succeeded.
+    monitor=[BuildMonitor new];
+    monitor.automatic=YES;
+    monitor.builds[@"sample"]=activityEntry(@"sample",Building,100,@"");
+    [monitor consume:@[] job:@{@"kind":@"catalog"}];
+    [monitor finish];
+    NSDictionary *snapshot=activitySnapshot();
+    assert([snapshot[@"empty_catalog"] isEqual:@YES] && [snapshot[@"checked"] isEqual:@0]);
+    assert(![snapshot[@"rows"] count] && !iconState && !monitor.denied);
+    assert(monitor.poll.fireDate.timeIntervalSinceNow>290);
+    stopMonitoring();
+}
+
+static void testSuccessBadge(void) {
+    NSInteger now=(NSInteger)NSDate.date.timeIntervalSince1970;
+    for(int automatic=0;automatic<=1;automatic++){
+        monitor=[BuildMonitor new];
+        monitor.automatic=automatic;
+        monitor.names=@{@"abc":@"api"};
+        // Don't announce a deployment from before launch, even on refresh.
+        monitor.deploys[@"api"]=activityEntry(@"api",Deployed,now-90,@"100% of traffic");
+        [monitor publish];
+        assert(!iconState && !monitor.expire);
+        [monitor publish];
+        assert(!iconState);
+        NSDictionary *passed=@{@"name":@"api",@"state":@(Passed),@"at":@(now),@"started":@(now-15),@"detail":@"main"};
+        monitor.builds[@"api"]=passed;
+        [monitor finish];
+        NSTimer *expiry=monitor.expire,*poll=monitor.poll;
+        assert(iconState==Passed && expiry.valid && !!poll==automatic);
+        assert(expiry.fireDate.timeIntervalSinceNow>4.8 && expiry.fireDate.timeIntervalSinceNow<=5);
+        // Refreshing the same event must neither extend nor replay the tick.
+        monitor.builds[@"api"]=passed.mutableCopy;
+        [monitor publish];
+        assert(monitor.expire==expiry);
+        [expiry fire];
+        assert(!iconState && !buildTip && !monitor.expire && monitor.poll==poll);
+        assert([activitySnapshot()[@"rows"][0][@"state"] intValue]==Passed);
+        [monitor publish];
+        assert(!iconState && !monitor.expire);
+        monitor.deploys[@"api"]=activityEntry(@"api",Deployed,now+1,@"100% of traffic");
+        [monitor publish];
+        expiry=monitor.expire;
+        assert(iconState==Deployed && expiry.valid && expiry.fireDate.timeIntervalSinceNow<=5);
+        monitor.builds[@"api"]=activityEntry(@"api",Building,now+2,@"main");
+        [monitor publish];
+        [expiry fire];
+        assert(!expiry.valid && iconState==Building);
+        stopMonitoring();
+    }
+}
+
 static void testActivity(void) {
     NSDictionary *queued=buildEntry(@"api",@{@"status":@"queued",@"created_on":@"2026-03-01T00:00:00.123Z"});
     assert([queued[@"state"] integerValue]==Queued);
+    NSMutableDictionary *build=[@{@"status":@"initializing",@"created_on":@"2026-03-01T00:00:00.123Z",
+        @"initializing_on":@"2026-03-01T00:01:38.480Z",@"running_on":NSNull.null} mutableCopy];
+    NSInteger started=epoch(build[@"initializing_on"]);
+    assert([buildEntry(@"api",build)[@"at"] integerValue]==started);
+    build[@"status"]=@"running";build[@"running_on"]=@"2026-03-01T00:01:45.379Z";
+    assert([buildEntry(@"api",build)[@"at"] integerValue]==started);
+    [build removeObjectForKey:@"initializing_on"];
+    assert([buildEntry(@"api",build)[@"at"] integerValue]==epoch(build[@"running_on"]));
     assert(!buildEntry(@"api",@{@"status":@"other"}));
     assert(!deploymentEntry(@"api",@{@"versions":@[]}));
     NSDictionary *rollout=deploymentEntry(@"api",@{@"created_on":@"2026-03-01T00:00:01Z",
@@ -116,8 +183,22 @@ static void testActivity(void) {
     assert(cloudy_event()==-4 && iconState==Failed);
     fixtureMode=3;cloudy_watch(testID,32,1,1);
     assert(cloudy_event()==-4 && !iconState && monitor.denied && !monitor.poll && monitor.problem.length);
-    fixtureMode=0;cloudy_watch(testID,32,1,1);
+    assert([activitySnapshot()[@"access_denied"] isEqual:@YES]);
+    fixtureMode=6;cloudy_poll();
+    assert(cloudy_event()==-4 && !monitor.poll && ![activitySnapshot()[@"access_denied"] boolValue]);
+    assert([monitor.problem containsString:@"token"]);
+    int before=metadataReads;
+    fixtureMode=4;cloudy_poll();
+    assert(cloudy_event()==-4 && metadataReads==before+1 && !iconState);
+    assert([activitySnapshot()[@"empty_catalog"] isEqual:@YES]);
+    fixtureMode=5;cloudy_poll();
+    assert(cloudy_event()==-4 && iconState==Queued && [buildTip isEqual:@"sample · Queued"]);
+    assert(![activitySnapshot()[@"empty_catalog"] boolValue] && ![activitySnapshot()[@"access_denied"] boolValue]);
+    assert([activitySnapshot()[@"checked"] integerValue]>0);
+    fixtureMode=0;cloudy_poll();
     assert(cloudy_event()==-4 && iconState==Building && monitor.poll);
+    fixtureMode=1;cloudy_poll();
+    assert(cloudy_event()==-4 && iconState==Deployed && [buildTip isEqual:@"sample · Deployed"]);
     cloudy_poll();cloudy_watch(testID,32,0,0);
     assert(!iconState && !monitor && !activityData && !events.count);
 }
@@ -244,6 +325,24 @@ static void testSettingsFocus(void) {
     cloudy_clear();
 }
 
+static void testTokenGuide(void) {
+    prepareGuide();
+    NSMutableDictionary<NSString *,NSTextField *> *labels=[NSMutableDictionary new];
+    for(NSView *view in guide.contentView.subviews) {
+        if(![view isKindOfClass:NSTextField.class])continue;
+        NSTextField *label=(NSTextField *)view;
+        labels[label.stringValue]=label;
+    }
+    NSTextField *group=labels[@"Developer Platform"],*resource=labels[@"Workers"],*choice=labels[@"Metadata Read"];
+    assert(group && resource && choice && labels[@"Optional · Builds"]);
+    assert(NSMaxY(group.frame)<NSMinY(resource.frame));
+    assert(NSMaxX(resource.frame)<NSMinX(choice.frame));
+    assert(fabs(NSMidY(resource.frame)-NSMidY(choice.frame))<2);
+    assert([choice.stringValue sizeWithAttributes:@{NSFontAttributeName:choice.font}].width<=NSWidth(choice.frame));
+    assert([choice.accessibilityLabel containsString:@"Workers, Metadata Read selected"]);
+    assert(labels[@"Account Analytics"] && labels[@"Billing"]);
+}
+
 static void testStartupGuide(void) {
     // Never change the test user's login items or launch System Settings.
     assert(mode==2 && !startupGuide);
@@ -319,6 +418,8 @@ int main(void) { @autoreleasepool {
     assert(cloudy_start()==2);
     testGeneralControls();
     testPlanDetection();
+    testEmptyCatalog();
+    testTokenGuide();
     testStartupGuide();
     testUpdates();
     assert(syncAnimation(NO).animations.count==2 && fabs(syncAnimation(NO).duration-1.2)<0.001);
@@ -393,6 +494,7 @@ int main(void) { @autoreleasepool {
     cloudy_detect(testID,32,0);
     cloudy_cancel();
     assert(!lookupToken && !reply);
+    testSuccessBadge();
     testActivity();
     assert(cloudy_forget()==1);
     assert(!storedToken() && cloudy_read(0,NULL,0)==0);

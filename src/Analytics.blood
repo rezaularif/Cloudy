@@ -174,7 +174,10 @@ priv fn recent_activity(mut s: Snapshot, account: std.json.Cursor) fails { std.j
         total += value
         count += 1
     }
-    if count < 1000 { s.recent = total }
+    if count < 1000 {
+        s.recent = total
+        for w in mut s.workers { if w.recent < 0.0 { w.recent = 0.0 } }
+    }
     let .Some(series) = account.opt_field("pulse")? else { return }
     let points = series
     let start = s.now / 60 * 60 - 900

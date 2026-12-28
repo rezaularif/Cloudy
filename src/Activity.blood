@@ -13,6 +13,16 @@ struct History {
     rows: Vec<Change> = []
     error: str = ""
     checked: i64 = 0
+    empty_catalog: bool = false
+    access_denied: bool = false
+}
+
+// Cloudflare can return the same empty script list for a restricted token
+// and for an unused account. Traffic is a reason to check access, not proof.
+fn check_build_access(a: App) -> bool {
+    if a.preview || !a.profile.watch { return false }
+    a.history.access_denied || (a.history.empty_catalog &&
+        (!a.snapshot.workers.is_empty() || a.snapshot.stats.requests > 0.0 || a.snapshot.usage.requests > 0.0))
 }
 
 fn phase(state: i32) -> str {

@@ -2,7 +2,13 @@
 
 Tested on an Apple M4 Pro with macOS 27.4, using arm64 release builds of Blood 0.0.25. The bundled offline preview provides a repeatable workload. No real token, network latency, or Cloudflare response time is included in these measurements.
 
-## Results
+## 0.0.6 range switching
+
+The previous dashboard showed the old chart and Worker rows under a newly selected time range until the network response arrived. Cloudy now renders placeholders for range-dependent data while keeping the quota and range control visible. Another selection cancels the pending request. A completed read fills the panel and a failed read restores the last successful range with an error.
+
+On the same Mac, three release-mode runs of `tests/profile.sh` measured the median of 100 layout passes per run. The pending dashboard took **0.968 ms** per pass, down from **1.577 ms**. This measures view construction only. Network latency and display presentation are outside this benchmark. The 128-Worker parser took about 60 µs. The normal dashboard remained around 1.7 ms.
+
+## Earlier dashboard results
 
 | Measurement | Earlier app | Current app |
 | --- | ---: | ---: |

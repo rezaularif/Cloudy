@@ -1,5 +1,25 @@
 namespace cloudy
 
+test "pending timeframes and Worker details never relabel cached data" {
+    let a = App { page: .Overview, busy: true }
+    a.snapshot = sample(ONE_DAY, "", 1798460400, false)
+    a.pending.range = ONE_DAY
+    assert !loading_activity(a)
+    a.pending.range = ONE_HOUR
+    assert loading_activity(a) && displayed_range(a) == ONE_HOUR
+    assert a.snapshot.range == ONE_DAY
+    a.busy = false
+    a.error = "Offline"
+    assert !loading_activity(a) && displayed_range(a) == ONE_DAY
+    a.busy = true
+    a.pending.worker = "gateway"
+    a.pending.range = ONE_DAY
+    a.page = .All
+    assert opening_worker(a) && loading_activity(a)
+    a.page = .Connect
+    assert !opening_worker(a) && !loading_activity(a)
+}
+
 test "saved profile round-trips with no token field" {
     let original = Profile { account: "0123456789abcdef0123456789abcdef", refresh: 3, display: 2 }
     let saved = std.json.encode(original)
@@ -30,6 +50,13 @@ test "switch Worker then return to the account without mixing the two" {
     assert a.page == .Overview && a.offset == 3
     accept(mut a, Snapshot {})
     assert a.offset == 0
+}
+
+test "returning from a Worker preserves the filtered list across range changes" {
+    let a = App { page: .Details, from_list: true, filter: "edge", offset: 70 }
+    a.snapshot = sample(ONE_HOUR, "edge-auth", 1798460400, false)
+    accept(mut a, sample(ONE_HOUR, "", 1798460410, false))
+    assert a.page == .All && a.offset == 0 && worker_indices(a).len() == 1
 }
 
 test "directed error messages for offline, rate-limited and revoked sessions" {
@@ -77,6 +104,24 @@ test "metadata display decoding ignores internal scheduling fields" {
     let h = std.json.decode<History>(r#"{"checked":22,"error":"","rows":[{"state":2,"at":20,"name":"api","detail":"main","started":17}]}"#)?
     assert h.rows.len() == 1 && h.rows[0].name == "api"
     assert phase(h.rows[0].state) == "Building" && ago(h.checked, h.rows[0].at) == "2s"
+}
+
+test "an empty Worker catalog with traffic suggests checking access, an empty account does not" {
+    let a = App { profile: Profile { watch: true } }
+    a.history = std.json.decode<History>(r#"{"checked":0,"rows":[],"empty_catalog":true,"access_denied":false}"#)?
+    assert !check_build_access(a)
+    a.snapshot = sample(HALF_HOUR, "", 1798460400, false)
+    assert check_build_access(a)
+    a.profile.watch = false
+    assert !check_build_access(a)
+    a.profile.watch = true
+    a.history = History { checked: 200 }
+    assert !check_build_access(a)
+    a.snapshot = Snapshot {}
+    a.history = History { access_denied: true }
+    assert check_build_access(a)
+    a.history = History { error: "Refresh to allow Keychain access." }
+    assert !check_build_access(a)
 }
 
 test "Worker search, error order and returning snapshot" {

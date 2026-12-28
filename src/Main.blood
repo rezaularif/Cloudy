@@ -40,6 +40,19 @@ fn cadence(index: i32) -> i32 {
     match index { 0 => 60, 1 => 300, 2 => 900, _ => 0 }
 }
 
+fn opening_worker(a: App) -> bool {
+    a.busy && (a.page == .Overview || a.page == .All) && !a.pending.worker.is_empty()
+}
+
+fn loading_activity(a: App) -> bool {
+    a.busy && a.snapshot.now > 0 && (opening_worker(a) ||
+        ((a.page == .Overview || a.page == .Details) && a.pending.range != a.snapshot.range))
+}
+
+fn displayed_range(a: App) -> i32 {
+    if loading_activity(a) { a.pending.range } else { a.snapshot.range }
+}
+
 priv fn show_preview(mut a: App, range: i32, worker: str, now: i64) {
     a.preview = true
     a.error = ""
@@ -120,6 +133,7 @@ fn worker_indices(a: App) -> Vec<u64> {
 
 fn accept(mut a: App, move snapshot: Snapshot) {
     let keep_details = a.page == .Details && a.snapshot.worker.is_empty() && snapshot.worker.is_empty()
+    let return_to_list = a.page == .Details && a.from_list && !a.snapshot.worker.is_empty() && snapshot.worker.is_empty()
     if !snapshot.detailed || a.snapshot.worker != snapshot.worker { a.tab = 0 }
     if a.group_offset >= groups(snapshot, a.tab).len() { a.group_offset = 0 }
     let preserve = (a.page == .History || a.page == .All) && snapshot.worker.is_empty() && a.snapshot.worker.is_empty()
@@ -127,7 +141,9 @@ fn accept(mut a: App, move snapshot: Snapshot) {
         a.cache = std.mem.replace(mut a.snapshot, snapshot)
     } else { a.snapshot = snapshot }
     if a.snapshot.worker.is_empty() && a.offset >= a.snapshot.workers.len() { a.offset = 0 }
-    if !preserve { a.page = if keep_details || !a.snapshot.worker.is_empty() { .Details } else { .Overview } }
+    if !preserve {
+        a.page = if return_to_list { .All } else if keep_details || !a.snapshot.worker.is_empty() { .Details } else { .Overview }
+    }
     if a.page == .All && a.offset >= worker_indices(a).len() { a.offset = 0 }
     a.error = ""
 }
@@ -251,11 +267,14 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
         return
     }
     if code == TOKENS || code == GUIDE { Mac.guide(if code == TOKENS { 1 } else { 0 }); return }
+    if code == MANAGE_TOKENS { Mac.link("https://dash.cloudflare.com/profile/api-tokens"); return }
     if code == OPTIONS { settings(mut a); return }
     if code == BACK {
+        let opening = opening_worker(a)
         Mac.cancel()
         a.busy = false
         a.error = ""
+        if opening { return }
         if a.page == .Confirm { a.page = .Connect; return }
         if a.page == .Connect {
             Mac.clear()
@@ -271,9 +290,15 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
             if a.snapshot.worker.is_empty() { a.page = .Overview; return }
             let range = a.snapshot.range
             if a.cache.now > 0 && a.cache.range == range &&
+                period(a.cache.plan, a.cache.now).start == period(a.snapshot.plan, a.snapshot.now).start &&
                 a.cache.plan.kind == a.snapshot.plan.kind && a.cache.plan.start == a.snapshot.plan.start &&
                 a.cache.plan.end == a.snapshot.plan.end {
                 let prev = std.mem.replace(mut a.cache, Snapshot {})
+                // Worker queries also refresh account usage. Avoid rolling the
+                // menu value back to an earlier total when returning.
+                prev.usage.requests = a.snapshot.usage.requests
+                prev.usage.cpu = a.snapshot.usage.cpu
+                prev.plan = a.snapshot.plan
                 a.snapshot = prev
                 a.page = if a.from_list { .All } else { .Overview }
                 if !a.preview && now - a.snapshot.now >= 60 && a.profile.refresh != 3 { reload(mut a, now) }
@@ -284,6 +309,24 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
             return
         }
         if a.preview { settings(mut a) }
+        return
+    }
+    // The range selector remains interactive while a read is in flight.
+    // Mac.cancel invalidates both the request and any queued response.
+    if code >= RANGE && code <= RANGE + ONE_WEEK &&
+        (a.page == .Overview || a.page == .Details || opening_worker(a)) && a.snapshot.now > 0 {
+        let range = code - RANGE
+        if range == displayed_range(a) && a.error.is_empty() { return }
+        let name = if opening_worker(a) { a.pending.worker.clone() } else { a.snapshot.worker.clone() }
+        if a.busy {
+            Mac.cancel()
+            a.busy = false
+            a.detecting = false
+            if range == a.snapshot.range && name == a.snapshot.worker { return }
+        }
+        if !a.from_list { a.offset = 0 }
+        a.group_offset = 0
+        fetch(mut a, range, name, now)
         return
     }
     if a.busy { return }
@@ -377,10 +420,6 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
         a.from_list = false
         a.tab = 0
         a.page = .Details
-    } else if code >= RANGE && code <= RANGE + ONE_WEEK {
-        let name = a.snapshot.worker.clone()
-        a.offset = 0
-        fetch(mut a, code - RANGE, name, now)
     } else if code >= WORKER && code < WORKER + 10 {
         let i = (code - WORKER).to_u64()
         a.from_list = a.page == .All

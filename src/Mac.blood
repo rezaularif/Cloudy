@@ -86,6 +86,7 @@ const WORKER: i32 = 60
 const GENERAL_TAB: i32 = 89
 const ACCOUNT_TAB: i32 = 90
 const GITHUB: i32 = 91
+const MANAGE_TOKENS: i32 = 92
 
 fn read_mac(which: i32) -> str needs { Mac } {
     let probe: Vec<u8> = []; let length = Mac.read(which, mut probe)

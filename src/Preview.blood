@@ -90,6 +90,15 @@ fn captures(mut a: App) needs { Mac } {
     a.profile = Profile { account: "00000000000000000000000000000000", watch: true }
     render(a, now)
     Mac.capture("Dashboard")
+    a.busy = true
+    a.pending.range = ONE_HOUR
+    render(a, now)
+    Mac.capture("RangeLoading")
+    a.pending.worker = "api-gateway"
+    render(a, now)
+    Mac.capture("WorkerLoading")
+    a.pending.worker = ""
+    a.busy = false
     a.update = 1
     render(a, now)
     Mac.capture("UpdateReady")
@@ -100,6 +109,14 @@ fn captures(mut a: App) needs { Mac } {
     a.snapshot = sample(HALF_HOUR, "", now, false)
     render(a, now)
     Mac.capture("HalfHour")
+    a.history = History { empty_catalog: true }
+    render(a, now)
+    Mac.capture("BuildAccess")
+    a.page = .History
+    render(a, now)
+    Mac.capture("BuildPermissions")
+    a.history = demo_history(now)
+    a.page = .Overview
     a.preview = true
     a.preview_paid = true
     a.snapshot = sample(ONE_DAY, "", now, true)
@@ -116,6 +133,10 @@ fn captures(mut a: App) needs { Mac } {
     a.page = .All
     render(a, now)
     Mac.capture("All")
+    a.offset = 70
+    render(a, now)
+    Mac.capture("AllPage8")
+    a.offset = 0
     a.page = .History
     render(a, now)
     Mac.capture("History")

@@ -23,5 +23,13 @@ fn benchmark(mut a: App) needs { Mac, std.sys.Host } {
     let parsed = std.time.wall_ns()
     for _ in 0..100 { render(a, now) }
     let end = std.time.wall_ns()
-    std.sys.Stdio.eprintln("rows=$n, parse128_us=${(parsed-begin)/50000}, layout_us=${(end-parsed)/100000}")
+    // Repeat a range switch with the network disabled by capture mode.
+    a.preview = false
+    a.busy = true
+    a.pending.range = ONE_HOUR
+    render(a, now)
+    let switch_start = std.time.wall_ns()
+    for _ in 0..100 { render(a, now) }
+    let switch_end = std.time.wall_ns()
+    std.sys.Stdio.eprintln("rows=$n, parse128_us=${(parsed-begin)/50000}, layout_us=${(end-parsed)/100000}, switching_us=${(switch_end-switch_start)/100000}")
 }
