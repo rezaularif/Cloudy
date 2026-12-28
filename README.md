@@ -4,7 +4,9 @@ A read-only Cloudflare Workers monitor for the macOS menu bar. Cloudy runs on Ap
 
 [Download Cloudy for Apple silicon](https://github.com/rezaularif/Cloudy/releases/latest/download/Cloudy.dmg) · [Release notes](https://github.com/rezaularif/Cloudy/releases/latest)
 
-![Cloudy’s menu bar dashboard, Worker metrics, history and settings](Design/Social/Cloudy-Feature-Tour@2x.jpg)
+[![Cloudy in the macOS menu bar showing request usage, error rate and recent deployments](Design/Social/Cloudy-GitHub.jpg)](Design/Social/Cloudy-Feature-Tour@2x.jpg)
+
+[View the full tour of Workers metrics, deployments and Settings](Design/Social/Cloudy-Feature-Tour@2x.jpg)
 
 ## Start
 
