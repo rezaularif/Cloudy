@@ -1,0 +1,79 @@
+# Cloudy — Cloudflare Workers Monitor for macOS
+
+A read-only Cloudflare Workers monitor for the macOS menu bar. Cloudy runs on Apple silicon with macOS 15 or later. The Blood executable owns the app state, views, GraphQL queries, analytics parsing, and plan calculations. A native Objective-C bridge connects it to AppKit, URLSession, and Keychain.
+
+[Download Cloudy for Apple silicon](https://github.com/rezaularif/Cloudy/releases/latest/download/Cloudy.dmg) · [Release notes](https://github.com/rezaularif/Cloudy/releases/latest)
+
+![Cloudy’s menu bar dashboard, Worker metrics, history and settings](Design/Social/Cloudy-Feature-Tour@2x.jpg)
+
+## Start
+
+Open the disk image, drag **Cloudy** into **Applications**, then launch it from there. The cloud icon in the menu bar opens the popover. Cloudy has no Dock icon. During initial setup, choose **Preview with sample data** to explore both plans offline. Preview is always labeled and never fills in for a failed request.
+
+1. Copy your 32-character **Account ID** from Cloudflare. A zone ID cannot be used here.
+2. **Create token** opens [Cloudflare API Tokens](https://dash.cloudflare.com/profile/api-tokens) alongside a small floating guide. Choose **Start from scratch** and add an **Account** policy. Set **Include** to the one account you want to monitor. Under **Analytics & Logs**, search for **Account Analytics** and select **Read**. This is the only grant needed for metrics. Continue to the summary and create your token. Cloudy requires no script content, billing access, write permission, or global API key.
+3. Paste just the token into Cloudy's secure field. Choose your **Workers** plan independently of your domain plan. For Workers Paid, set the day your monthly Workers billing cycle begins, in UTC. Day 1 is the default.
+4. Click **Connect account**. Cloudy saves the token to Keychain only after a successful read. Use the gear to replace it, change the plan, or disconnect. Disconnecting deletes the local credential and settings. You can separately revoke the token in Cloudflare.
+
+Hover over the menu bar icon to see your estimated requests used and how many are left or over the included allowance. The menu bar can show requests used, quota percentage, estimated Standard cost on Paid, or the icon alone. Refresh is every five minutes by default. Settings also offers one minute, fifteen minutes, or manual. With automatic refresh enabled, reopening the popover can refresh data over a minute old. Click the circular arrow for an immediate refresh. Open **Settings → Appearance** and choose **System** (the default), **Light**, or **Dark**. The panel previews the change immediately. Select **Save changes** to keep it or **Cancel** to restore the saved theme. Use **Quit Cloudy** in Settings or press ⌘Q while the panel is focused. Quitting keeps your connection. **Disconnect account** has a separate confirmation.
+
+The large number is requests used today on Free, or used this cycle on Paid. The line under the meter shows the remaining allowance or overage. On shorter displays the list shows fewer rows. Use **View all** to reach every returned Worker. Taller views scroll.
+
+## Build and deployment status
+
+In **Settings → Build status**, select **On** and **Save changes**. This is off by default for new and existing accounts. Keep Account Analytics Read and optionally grant **Workers → Metadata Read-Only** on the same account. The [Workers role](https://developers.cloudflare.com/workers/authorization/workers/) can also read settings, logs and traces. Cloudy only requests script metadata, latest builds and active deployments. It does not request source, secrets or logs. Leave build monitoring off if you only want traffic analytics. If Cloudflare rejects this grant, Cloudy pauses build checks and keeps analytics working.
+
+Hover over the menu bar icon for the Worker name and state. The icon changes while keeping your chosen menu value visible. Open **Activity history** to see the latest available build and deployment records and recent request counts. The blue check means a build passed. The green check requires a deployment serving traffic. The rocket indicates a split rollout. An active build takes priority. A failure badge remains for up to 30 minutes, other completed badges for 10 minutes, unless a new event supersedes them.
+
+Cloudy polls [Workers Builds](https://developers.cloudflare.com/api/builds/latest/methods/get/) about once a minute, with up to 20 tags per call. Known active builds get faster checks roughly every 15 seconds. It refreshes the Worker list every five minutes or when you request a refresh, and checks [deployments](https://developers.cloudflare.com/api/workers/deployments/methods/list/) on recent script changes and successful builds. Manual refresh mode makes an initial read and waits for you to refresh. There is no streaming connection. Very short builds can complete between checks. External CI progress is outside Workers Builds, though its deployment may still appear. This is a snapshot of the latest activity, limited to 1,000 scripts and 160 displayed records.
+
+## Reading the numbers
+
+- **Account usage** always covers the current plan period. Free resets at midnight UTC and includes 100,000 requests per day. Paid Standard includes 10 million requests and 30 million CPU milliseconds per monthly cycle. A billing day of 29, 30, or 31 moves to the last day of shorter months when necessary.
+- **Activity** covers the last 30 minutes, hour, day, or week. The two shortest ranges use one-minute buckets, the day uses 15-minute buckets and the week uses hourly buckets. Hover over a point to see its UTC time. Recent buckets can change as requests arrive. The first and last buckets may be partial. Missing buckets in a successful response show zero. **All metrics** opens account details. Click a Worker for its own metrics. The list shows up to 1,000 scripts with activity, sorted by requests. Use **View all** to search or sort by error rate. Five-minute counts and 15-minute sparklines appear when enough data is available. Late in long billing cycles, the query prioritizes full-period usage over additional traffic groups.
+- **Metrics** includes errors, subrequests, CPU and wall time percentiles, response size, disconnects, and plan limits. **Triggers**, **Outcomes**, and **HTTP** break down invocations by type, runtime result, and HTTP status. A failed invocation and an HTTP error are distinct measures. If Cloudflare restricts extended fields, Cloudy retries with fewer fields, hides unavailable breakdowns, and marks missing metrics unavailable.
+- **Estimates** use Cloudflare's [Workers GraphQL analytics](https://developers.cloudflare.com/analytics/graphql-api/tutorials/querying-workers-metrics/). Adaptive sampling, reporting delays, and differences between invocations and chargeable requests can cause discrepancies. The plan and cycle are user-selected to keep token access minimal. A failed refresh preserves the last successful snapshot and shows an error. Check Cloudflare for authoritative balances and invoices.
+- **Paid cost** uses the $5 monthly base plus $0.30 per million excess requests and $0.02 per million excess CPU milliseconds. It excludes other products, taxes, negotiated rates, and adjustments. Cloudy supports Workers Free and Standard. Enterprise and legacy contracts may have different rates. See [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) and [Workers limits](https://developers.cloudflare.com/workers/platform/limits/).
+
+## Does refreshing cost money?
+
+Cloudy queries Cloudflare's management APIs directly. A refresh never invokes your Worker or starts a build. Based on [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) and [Builds pricing](https://developers.cloudflare.com/workers/ci-cd/builds/limits-and-pricing/), there is no separate per-refresh charge listed. These reads count against [GraphQL limits](https://developers.cloudflare.com/analytics/graphql-api/limits/) and the [shared API rate limit](https://developers.cloudflare.com/fundamentals/api/reference/limits/). A single GraphQL request can contain multiple query nodes.
+
+## Automatic updates
+
+Official builds check for a new signed release in the background. A green **✓ Restart** button appears once Cloudy has downloaded, verified and prepared an update. One click relaunches Cloudy. You can keep monitoring and let the update finish on normal quit instead. Settings shows the installed version. A missing release, unreachable feed or failed check leaves the dashboard alone.
+
+Cloudy uses [Sparkle](https://sparkle-project.org/) to check the latest stable GitHub Release, normally every four hours. The signed feed is bound to this app and the downloaded disk image must have a valid update signature before extraction. An ordinary branch push does not update installed copies.
+
+## Privacy
+
+Cloudy sends analytics queries to `https://api.cloudflare.com/client/v4/graphql` via HTTPS POST. Optional build monitoring uses GET on the same API host for the account's Worker list, latest builds and deployments. Both use an ephemeral URLSession. Cloudflare requests reject redirects. Sparkle contacts GitHub and its release asset hosts separately. It never receives your Cloudflare account or token. The app has no Cloudflare write operations, embedded secrets, telemetry, or backend. Account ID and display preferences are in macOS user defaults. Metrics stay in memory. The API token stays in the native secure input, Keychain, and request handling. Cloudy cannot narrow the rights of an overprivileged token, so create a dedicated read-only token.
+
+### When macOS asks for Keychain access
+
+The password prompt is macOS checking whether this copy of Cloudy can read the saved item. An ad hoc signature changes when the app is rebuilt. Switching to the consistently signed version may require one more approval. Cloudy pauses automatic reads when authorization is needed. Click **Allow Keychain access** or the refresh arrow to retry. If you trust the installed copy, use **Always Allow** in the macOS dialog to remember it. **Allow** grants one read. Enter your login keychain password only in the system dialog. There is no need to create a new Cloudflare token when the existing one is valid. See [Apple's Keychain guide](https://support.apple.com/en-gb/guide/mac-help/kychn002/26/mac/26) and [code signing requirements](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements).
+
+## Build and test
+
+Use Xcode command line tools and [Blood 0.0.25](https://blood-lang.org/). The toolchain is pinned in `package.blood`. Both scripts include `~/.blood/bin` in PATH. The build downloads the SHA-256 pinned Sparkle SDK to the user cache on first use. Python 3 packages the resources. Install [rimage](https://github.com/SalOne22/rimage) to shrink the macOS icon further. The bundled illustrations are AVIF files.
+
+```sh
+./test.sh
+./build.sh --dmg
+open build/Cloudy.app
+```
+
+`test.sh` runs Blood tests, type checking, lint, and a native bridge test with an in-process URL protocol and a unique temporary Keychain entry containing a dummy value. It uses no real account credentials. The native test needs an unlocked login keychain. `./build.sh` builds the app, renders offline light and dark previews into `build/`, creates the icon, signs locally, verifies the bundle, and packages `build/Cloudy-macOS.zip`. The build uses the single valid Developer ID Application identity when available. Set `CLOUDY_SIGN_IDENTITY` explicitly if there are several. A new development installation without a certificate falls back to ad hoc signing with a warning. Keep the bundle identifier and signing team consistent across updates. Developer ID builds use the hardened runtime and secure timestamps. Add `--dmg` to create and verify `build/Cloudy.dmg`. Ad hoc builds omit the updater. A local build is not automatically notarized.
+
+### Publishing a signed update
+
+For a fork, set `CLOUDY_UPDATE_REPOSITORY=owner/repo` and `CLOUDY_UPDATE_PUBLIC_KEY` to your own Sparkle public key before building. Set `CLOUDY_UPDATE_REPOSITORY=` to omit the updater. The repository and public key are embedded at build time. Keep the same signing team, app identifier and update key for successive releases. Never put private keys in source control.
+
+1. Run `sdk=$(sh tools/sparkle.sh)` and `"$sdk/bin/generate_keys" --account app.cloudy.workers` once to provision a signing key in Keychain. The default signing account is `app.cloudy.workers`. Override it with `SPARKLE_ACCOUNT` if needed.
+2. Increase both version fields in `macos/Info.plist`. Run `./test.sh`, then `./build.sh --dmg` with a Developer ID Application identity.
+3. Use `xcrun notarytool store-credentials Cloudy` to save a notary profile, or supply an existing profile name through `NOTARY_PROFILE`. Run `tools/prepare-release.sh` to submit the DMG, staple and validate the ticket, then sign the final image and feed.
+4. Publish `Cloudy.dmg` and `appcast.xml` from the matching `build/releases/v<version>/` directory together in a stable GitHub Release tagged `v<version>`. Leave the filenames unchanged. Do not edit the signed feed. Check the update from an older installed copy.
+
+See [profiling results and reproduction steps](PERFORMANCE.md). Cloudy uses [Nucleo UI Essential Outline](https://nucleoapp.com/license) icons, the Cloudflare Workers mark via Simple Icons and original Cloudy artwork. See [artwork credits](macos/Icons/NOTICE.txt). Cloudy is an independent project. The included third-party marks and icons retain their respective terms. It reads opacity, scale and rotation from the refresh and checkmark layers in the bundled Lottie file. Native Core Animation plays those tracks, respects Reduce Motion and requires no Lottie runtime.
+
+For a local interactive preview run `build/Cloudy --preview`. To regenerate only the example screenshots use `build/Cloudy --capture` and `build/Cloudy --capture --dark` from the project root after building.

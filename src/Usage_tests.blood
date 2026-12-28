@@ -1,5 +1,12 @@
 namespace cloudy
 
+test "menu bar shows request allowance, zero and overage for the active plan" {
+    assert remaining_hint(34382.0, false) == "65,618 requests left today"
+    assert remaining_hint(100000.0, false) == "0 requests left today"
+    assert remaining_hint(7160521.0, true) == "2,839,479 included requests left this cycle"
+    assert remaining_hint(10000051.0, true) == "51 over the included allowance"
+}
+
 fn unix(date: str) -> i64 {
     let t = std.time.parse_rfc3339(date) ?? std.time.Timestamp { ns: -1 }
     t.ns / 1000000000

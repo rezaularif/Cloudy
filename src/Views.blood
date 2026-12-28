@@ -500,7 +500,7 @@ fn caption(a: App) needs { Mac } {
         else if a.profile.display == 3 && paid(a) { if s.has_cpu { " ${cost(s.usage)}" } else { " —" } }
         else { " ${compact(value)}" }
     let hint = if a.preview { "Cloudy · Sample data" } else if s.now == 0 { "Cloudy · Cloudflare Workers" }
-        else { "Cloudy · ${grouped(value)} requests · $pct of plan (estimated)" }
+        else { "Cloudy · ${grouped(value)} requests used · $pct of plan (estimated)\n${remaining_hint(value, paid(a))}" }
     if !a.error.is_empty() && a.page != .Connect && s.now != 0 {
         status.push(" !")
         hint.push(" · Refresh failed")

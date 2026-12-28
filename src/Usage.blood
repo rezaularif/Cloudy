@@ -114,6 +114,14 @@ fn request_limit(paid: bool) -> f64 {
     if paid { 10000000.0 } else { 100000.0 }
 }
 
+fn remaining_hint(requests: f64, paid: bool) -> str {
+    let limit = request_limit(paid)
+    if requests > limit { return "${grouped(requests - limit)} over the included allowance" }
+    let remaining = grouped(limit - requests)
+    if paid { "$remaining included requests left this cycle" }
+    else { "$remaining requests left today" }
+}
+
 const CPU_LIMIT: f64 = 30000000.0
 
 fn excess(used: f64, included: f64) -> f64 {
