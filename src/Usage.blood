@@ -3,8 +3,6 @@ namespace cloudy
 @derive(std.Json)
 struct Profile {
     account: str = ""
-    paid: bool = false
-    day: u8 = 1
     refresh: i32 = 1
     display: i32 = 1
     watch: bool = false
@@ -20,7 +18,7 @@ fn valid_account(id: str) -> bool {
 }
 
 fn valid_profile(p: Profile) -> bool {
-    valid_account(p.account) && p.day >= 1 && p.day <= 31 &&
+    valid_account(p.account) &&
         p.refresh >= 0 && p.refresh <= 3 && p.display >= 0 && p.display <= 3 && p.appearance >= 0 && p.appearance <= 2
 }
 
@@ -38,26 +36,33 @@ fn date_label(t: i64) -> str {
     "${std.time.month_short(d.month)} ${d.day.to_u64()}"
 }
 
-// Clamp independently in each month. A Feb 28 reset must not move a
-// subscription anchored on Jan 31 to Mar 28.
-priv fn anchor(d: std.time.Date, day: u8) -> i64 {
-    let last = std.time.days_in_month(d.year, d.month)
-    let at = std.time.Day(std.num.clamp<u8>(day, 1, last))
-    std.time.days_from_civil(std.time.Date { day: at, ..d }) * 86400
+// Subscription data belongs to an analytics snapshot, never to saved preferences.
+const NO_BILLING: i32 = 0
+const PLAN_FREE: i32 = 1
+const PLAN_PAID: i32 = 2
+const PLAN_UNKNOWN: i32 = 3
+
+@derive(Copy, std.Json)
+struct Plan {
+    kind: i32 = PLAN_UNKNOWN
+    start: i64 = 0
+    end: i64 = 0
+    checked: i64 = 0
 }
 
-fn period(p: Profile, now: i64) -> Period {
-    let today = std.time.utc(timestamp(now)).date
-    if !p.paid {
-        let start = std.time.days_from_civil(today) * 86400
-        return .{ start, end: start + 86400 }
-    }
-    let current = anchor(today, p.day)
-    if now < current {
-        .{ start: anchor(std.time.add_months(today, -1), p.day), end: current }
-    } else {
-        .{ start: current, end: anchor(std.time.add_months(today, 1), p.day) }
-    }
+fn valid_cycle(p: Plan, now: i64) -> bool {
+    p.start > 0 && p.start <= now && now < p.end && p.end - p.start <= 32 * 86400
+}
+
+fn check_due(p: Plan, now: i64) -> bool {
+    let ttl: i64 = if p.kind == PLAN_UNKNOWN { 300 } else if p.kind == NO_BILLING { 3600 } else { 14400 }
+    p.checked == 0 || now < p.checked || now - p.checked >= ttl || (p.kind == PLAN_PAID && !valid_cycle(p, now))
+}
+
+fn period(p: Plan, now: i64) -> Period {
+    if p.kind == PLAN_PAID && valid_cycle(p, now) { return .{ start: p.start, end: p.end } }
+    let start = std.time.days_from_civil(std.time.utc(timestamp(now)).date) * 86400
+    .{ start, end: start + 86400 }
 }
 
 // Indices follow the Activity segmented control on both dashboards.
@@ -95,6 +100,7 @@ struct Worker {
 }
 struct Category { name: str, requests: f64 }
 struct Snapshot {
+    plan: Plan = Plan {}
     triggers: Vec<Category> = []
     outcomes: Vec<Category> = []
     codes: Vec<Category> = []

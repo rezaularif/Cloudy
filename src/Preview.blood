@@ -1,5 +1,13 @@
 namespace cloudy
 
+fn sample_plan(paid: bool, now: i64) -> Plan {
+    if !paid { return Plan { kind: PLAN_FREE, checked: now } }
+    let d = std.time.utc(timestamp(now)).date
+    let first = std.time.Date { day: 1, ..d }
+    Plan { kind: PLAN_PAID, checked: now, start: std.time.days_from_civil(first) * 86400,
+        end: std.time.days_from_civil(std.time.add_months(first, 1)) * 86400 }
+}
+
 // This data is reachable only from the explicit, labeled offline preview.
 fn sample(range: i32, worker: str, now: i64, paid: bool) -> Snapshot {
     let names: Vec<str> = ["api-gateway", "image-resizer", "edge-auth", "webhook-router", "link-preview"]
@@ -7,7 +15,7 @@ fn sample(range: i32, worker: str, now: i64, paid: bool) -> Snapshot {
     let errors: Vec<f64> = [9.0, 0.0, 4.0, 0.0, 1.0]
     let factor: f64 = if paid { 11.0 } else { 1.0 }
     factor *= interval(range).to_f64() / 86400.0
-    let s = Snapshot { range, now, worker: worker.clone() }
+    let s = Snapshot { plan: sample_plan(paid, now), range, now, worker: worker.clone() }
     for i in 0..names.len() {
         let count = std.f64.round(counts[i] * factor)
         let bad = std.f64.round(errors[i] * factor)
@@ -68,6 +76,8 @@ fn captures(mut a: App) needs { Mac } {
     render(a, now)
     Mac.capture("Setup")
     Mac.capture("TokenGuide")
+    Mac.capture("Startup")
+    Mac.capture("StartupEnabled")
     Mac.clear()
     a.preview = true
     a.history = demo_history(now)
@@ -91,12 +101,11 @@ fn captures(mut a: App) needs { Mac } {
     render(a, now)
     Mac.capture("HalfHour")
     a.preview = true
-    a.draft.paid = true
+    a.preview_paid = true
     a.snapshot = sample(ONE_DAY, "", now, true)
     render(a, now)
     Mac.capture("Paid")
     a.preview = false
-    a.profile.paid = true
     render(a, now)
     Mac.capture("DashboardPaid")
     a.snapshot.usage.requests = 18343208.0
@@ -124,11 +133,24 @@ fn captures(mut a: App) needs { Mac } {
     render(a, now)
     Mac.capture("Breakdown")
     a.preview = false
-    a.profile = Profile { paid: true, account: "00000000000000000000000000000000" }
+    a.profile = Profile { account: "00000000000000000000000000000000" }
     a.draft = a.profile.clone()
     a.page = .Connect
     render(a, now)
     Mac.capture("Settings")
+    Mac.capture("SettingsEnabled")
+    a.account_tab = true
+    render(a, now)
+    Mac.capture("SettingsAccount")
+    a.snapshot = sample(ONE_DAY, "", now, false)
+    render(a, now)
+    Mac.capture("SettingsFree")
+    a.snapshot.plan = Plan { kind: NO_BILLING }
+    render(a, now)
+    Mac.capture("SettingsAnalytics")
+    a.page = .Overview
+    render(a, now)
+    Mac.capture("AnalyticsOnly")
     Mac.clear()
     a.page = .Confirm
     render(a, now)

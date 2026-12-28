@@ -6,6 +6,7 @@ namespace cloudy
 struct Payload { query: str }
 
 struct Query {
+    plan: Plan = Plan {}
     profile: Profile
     range: i32
     worker: str
@@ -39,7 +40,7 @@ fn request(q: Query) -> str {
     }
     let field = match bucket(q.range) { 60 => "datetimeMinute", 3600 => "datetimeHour", _ => "datetimeFifteenMinutes" }
     body.push(dataset("trend", 200, start, q.now, q.worker, "dimensions { slot: $field } sum { requests }"))
-    let cycle = period(q.profile, q.now)
+    let cycle = period(q.plan, q.now)
     let part = cycle.start
     let i: u64 = 0
     while part < q.now {
@@ -204,11 +205,11 @@ priv fn assemble(q: Query, source: [u8]) -> Snapshot fails { std.json.Bad, Probl
     let accounts = root.field("data")?.field("viewer")?.field("accounts")?
     let .Some(account) = accounts.next_elem()? else { fail .Access }
     let result = Snapshot {
-        now: q.now, range: q.range, worker: q.worker.clone()
+        plan: q.plan, now: q.now, range: q.range, worker: q.worker.clone()
         stats: total(account, q.level)?, detailed: q.level == 0, has_cpu: q.level < 2
     }
     if result.detailed { breakdown(mut result, account)? }
-    let start = period(q.profile, q.now).start
+    let start = period(q.plan, q.now).start
     let i: u64 = 0
     while start < q.now {
         let rows = account.field("usage$i")?

@@ -1,10 +1,12 @@
 #import "Drawing.h"
 #import <Security/Security.h>
+#import <ServiceManagement/ServiceManagement.h>
 
 static const CGFloat width=400;
 static CloudCanvas *root;
 static NSSearchField *search;
 static NSPanel *guide;
+static NSPanel *startupGuide;
 static BOOL transitionPage, wasBusy, showingBusy, refreshFailed;
 static NSInteger segmentAction,previousSegment;
 static NSRect segmentFrame;
@@ -78,6 +80,9 @@ void cloudy_show(void);
     [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"https://dash.cloudflare.com/profile/api-tokens"]];
 }
 - (void)backToApp:(id)sender {closeGuide();cloudy_show(); enqueue(-3);}
+- (void)openLoginItems:(id)sender {
+    if(mode!=2)[SMAppService openSystemSettingsLoginItems];
+}
 - (void)toggle:(id)sender {
     if (panel.visible) dismissPanel();
     else { enqueue(-3); }
@@ -436,8 +441,10 @@ void cloudy_symbol(const void *s,size_t n,const void *hint,size_t hn,int x,int y
 void cloudy_link_button(const void *s,size_t n,const void *icon,size_t len,int x,int y,int w,int leading,int code) { @autoreleasepool {
     CloudButton *b=[[CloudButton alloc] initWithFrame:NSMakeRect(x,y,w,28)];
     b.bordered=NO;b.style=3;b.title=string(s,n);b.inlineIcon=string(icon,len);b.leadingIcon=leading;
+    if([b.inlineIcon isEqual:@"github"]) b.style=0;
+    if([b.inlineIcon isEqual:@"unlink"]) b.style=4;
     CGFloat content=ceil([b.title sizeWithAttributes:@{NSFontAttributeName:typeface(12,1)}].width)+35;
-    CGFloat fit=MIN(w,content);
+    CGFloat fit=MIN(w,content+([b.inlineIcon isEqual:@"github"]?18:0));
     b.frame=NSMakeRect(leading?x:x+w-fit,y,fit,28);
     [b setAccessibilityLabel:b.title];target(b,code);
 }}
@@ -476,6 +483,9 @@ void cloudy_select(const void *s,size_t n,int x,int y,int w,int selected,int cod
     NSPopUpButton *v=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(x,y,w,26) pullsDown:NO];
     [v addItemsWithTitles:[string(s,n) componentsSeparatedByString:@"|"]];
     [v selectItemAtIndex:selected]; v.font=[NSFont systemFontOfSize:12];
+    if(code==85)[v setAccessibilityLabel:@"Appearance"];
+    if(code==50)[v setAccessibilityLabel:@"Menu bar"];
+    if(code==40)[v setAccessibilityLabel:@"Auto-refresh"];
     target(v,code);
 }}
 void cloudy_plot(const double *p,size_t n,int x,int y,int w,int h,int64_t start,int64_t step) { @autoreleasepool {
@@ -502,6 +512,8 @@ void cloudy_input(const void *s,size_t n,int y,int saved) { @autoreleasepool {
     }
     account.frame=NSMakeRect(57,y+10,307,21);secret.frame=NSMakeRect(57,y+81,307,21);
     if (!account.superview) { [root addSubview:account]; [root addSubview:secret]; }
+    if(saved==2 && (account.currentEditor || secret.currentEditor)) [panel makeFirstResponder:nil];
+    account.hidden=secret.hidden=saved==2;
     account.nextKeyView=secret;
 }}
 void cloudy_clear(void) { @autoreleasepool {
@@ -535,11 +547,14 @@ void cloudy_schedule(int seconds) { @autoreleasepool {
 }}
 void cloudy_link(const void *url,size_t n) { @autoreleasepool {
     NSURL *dest=[NSURL URLWithString:string(url,n)];
-    if ([dest.scheme isEqual:@"https"] && [dest.host isEqual:@"dash.cloudflare.com"])
+    if (([dest.scheme isEqual:@"https"] && [dest.host isEqual:@"dash.cloudflare.com"]) ||
+        [dest.absoluteString isEqual:@"https://github.com/rezaularif/Cloudy"])
         [NSWorkspace.sharedWorkspace openURL:dest];
 }}
 
 #include "Cloudflare.h"
 #include "Activity.h"
 #include "Guide.h"
+#include "Startup.h"
+#include "Settings.h"
 #include "Capture.h"

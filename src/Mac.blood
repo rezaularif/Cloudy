@@ -30,6 +30,9 @@ extern service Mac {
     fn forget() -> i32 = "cloudy_forget";
     fn clear() = "cloudy_clear";
     fn schedule(seconds: i32) = "cloudy_schedule";
+    fn detect(account: [u8], use_field: i32) = "cloudy_detect";
+    fn settings_tabs(active: i32, action: i32) = "cloudy_settings_tabs";
+    fn toggle(active: i32, action: i32) = "cloudy_toggle";
     fn send(data: [u8], use_field: i32) = "cloudy_send";
     fn cancel() = "cloudy_cancel";
     fn status() -> i32 = "cloudy_status";
@@ -37,6 +40,8 @@ extern service Mac {
     fn gauge(y: i32, height: i32, used: f64, limit: f64, paid: i32) = "cloudy_gauge";
     fn spark(points: [f64], y: i32, tint: i32) = "cloudy_spark";
     fn guide(browser: i32) = "cloudy_guide";
+    fn startup() = "cloudy_startup";
+    fn startup_row(y: i32, action: i32) = "cloudy_startup_row";
     fn watch(account: [u8], enabled: i32, auto_refresh: i32) = "cloudy_watch";
     fn poll() = "cloudy_poll";
     fn search(query: [u8], y: i32) = "cloudy_search";
@@ -71,13 +76,16 @@ const RESTART: i32 = 19
 const WATCH: i32 = 80
 const ORDER: i32 = 82
 const APPEARANCE: i32 = 85
+const STARTUP: i32 = 88
 const TAB: i32 = 70
 const PLAN: i32 = 20
 const RANGE: i32 = 30
 const INTERVAL: i32 = 40
 const DISPLAY: i32 = 50
 const WORKER: i32 = 60
-const DAY: i32 = 100
+const GENERAL_TAB: i32 = 89
+const ACCOUNT_TAB: i32 = 90
+const GITHUB: i32 = 91
 
 fn read_mac(which: i32) -> str needs { Mac } {
     let probe: Vec<u8> = []; let length = Mac.read(which, mut probe)

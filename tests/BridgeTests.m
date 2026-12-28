@@ -18,6 +18,10 @@ static _Atomic int metadataReads;
     int status=200;
     if([url isEqual:@"https://api.cloudflare.com/client/v4/graphql"]){
         assert([self.request.HTTPMethod isEqual:@"POST"]);
+    }else if([url isEqual:[NSString stringWithFormat:@"https://api.cloudflare.com/client/v4/accounts/%s/subscriptions",testID]]){
+        assert([self.request.HTTPMethod isEqual:@"GET"] && !self.request.HTTPBody);
+        status=fixtureMode==3?403:200;
+        payload=@{@"success":@(status==200),@"result":@[]};
     }else{
         assert([self.request.HTTPMethod isEqual:@"GET"]);
         NSString *base=[NSString stringWithFormat:@"https://api.cloudflare.com/client/v4/accounts/%s",testID];
@@ -46,6 +50,40 @@ static _Atomic int metadataReads;
 }
 - (void)stopLoading {}
 @end
+
+static NSDictionary *projectPlan(NSDictionary *response,NSInteger status) {
+    NSData *raw=[NSJSONSerialization dataWithJSONObject:response options:0 error:nil];
+    NSData *plan=workersPlan(raw,status,epoch(@"2026-12-15T12:00:00Z"));
+    NSDictionary *result=[NSJSONSerialization JSONObjectWithData:plan options:0 error:nil];
+    assert(result.count==3 && result[@"kind"] && result[@"start"] && result[@"end"]);
+    return result;
+}
+static void testPlanDetection(void) {
+    NSDictionary *empty=@{@"success":@YES,@"result":@[]};
+    assert([projectPlan(empty,200)[@"kind"] isEqual:@1]);
+    assert([projectPlan(empty,403)[@"kind"] isEqual:@0]);
+    assert([projectPlan(empty,429)[@"kind"] isEqual:@3]);
+    assert([projectPlan(@{},200)[@"kind"] isEqual:@3]);
+    NSDictionary *partial=@{@"success":@YES,@"result":@[],@"result_info":@{@"total_pages":@2}};
+    assert([projectPlan(partial,200)[@"kind"] isEqual:@3]);
+    NSDictionary *zone=@{@"rate_plan":@{@"scope":@"zone",@"id":@"pro"},@"state":@"Paid"};
+    NSDictionary *account=@{@"success":@YES,@"result":@[zone]};
+    assert([projectPlan(account,200)[@"kind"] isEqual:@1]);
+    NSMutableDictionary *sub=[@{@"state":@"Paid",@"rate_plan":@{@"id":@"WORKERS_PAID"},
+        @"current_period_start":@"2026-12-01T10:00:00.000Z",@"current_period_end":@"2027-01-01T10:00:00Z",
+        @"price":@10,@"id":@"do not forward"} mutableCopy];
+    account=@{@"success":@YES,@"result":@[zone,sub]};
+    NSDictionary *plan=projectPlan(account,200);
+    assert([plan[@"kind"] isEqual:@2] && [plan[@"start"] integerValue]==epoch(sub[@"current_period_start"]));
+    assert([plan[@"end"] integerValue]==epoch(sub[@"current_period_end"]));
+    sub[@"current_period_end"]=@"2026-12-10T12:00:00Z";
+    assert([projectPlan(account,200)[@"kind"] isEqual:@3]);
+    sub[@"state"]=@"Expired";
+    assert([projectPlan(account,200)[@"kind"] isEqual:@1]);
+    sub[@"state"]=@"Paid";sub[@"rate_plan"]=@{@"id":@"workers_custom",@"is_contract":@YES};
+    assert([projectPlan(account,200)[@"kind"] isEqual:@3]);
+    assert([projectPlan(@{@"success":@YES,@"result":@[NSNull.null]},200)[@"kind"] isEqual:@3]);
+}
 
 static void testActivity(void) {
     NSDictionary *queued=buildEntry(@"api",@{@"status":@"queued",@"created_on":@"2026-03-01T00:00:00.123Z"});
@@ -131,6 +169,32 @@ static void testUpdates(void) {
     updates=nil;
 }
 
+static void testGeneralControls(void) {
+    cloudy_begin(489,0);
+    cloudy_settings_tabs(0,89);
+    SettingsTab *tab=(SettingsTab *)root.subviews.lastObject;
+    assert(tab.cloudflare && !tab.chosen);
+    [tab sendAction:tab.action to:tab.target];
+    assert(cloudy_event()==90);
+    const char *names="System|Light|Dark";
+    cloudy_select(names,strlen(names),208,124,172,0,85);
+    NSPopUpButton *appearance=(NSPopUpButton *)root.subviews.lastObject;
+    assert(appearance.numberOfItems==3 && [appearance.title isEqual:@"System"]);
+    for(int i=0;i<3;i++){
+        [appearance selectItemAtIndex:i];
+        [appearance sendAction:appearance.action to:appearance.target];
+        assert(cloudy_event()==85+i);
+    }
+    for(int active=0;active<2;active++){
+        cloudy_toggle(active,80);
+        NSSwitch *toggle=(NSSwitch *)root.subviews.lastObject;
+        assert(toggle.state==active && NSMaxY(toggle.frame)<387);
+        [toggle sendAction:toggle.action to:toggle.target];
+        assert(cloudy_event()==80+!active);
+        [toggle removeFromSuperview];
+    }
+}
+
 // Exercise AppKit's actual initial field editor on a recreated Settings panel.
 // Only use local dummy fields, including an unsaved change in each one.
 static void testSettingsFocus(void) {
@@ -155,6 +219,11 @@ static void testSettingsFocus(void) {
         } else {
             account.stringValue=@"draft account";
             secret.stringValue=@"draft token";
+            cloudy_input(testID,32,100,2);
+            assert(account.hidden && secret.hidden);
+            cloudy_input(testID,32,100,1);
+            assert(!account.hidden && !secret.hidden);
+            assert([account.stringValue isEqual:@"draft account"] && [secret.stringValue isEqual:@"draft token"]);
         }
         [panel selectNextKeyView:nil];
         assert(account.currentEditor);
@@ -164,8 +233,64 @@ static void testSettingsFocus(void) {
         [account selectText:nil];
         assert(account.currentEditor.selectedRange.length==account.stringValue.length);
         dismissPanel();
+        if (!pass) {
+            prepareStartupGuide();
+            [host backToApp:nil];
+            assert(!startupGuide && panel.visible && cloudy_event()==-3);
+            assert(!account.currentEditor && !secret.currentEditor);
+            dismissPanel();
+        }
     }
     cloudy_clear();
+}
+
+static void testStartupGuide(void) {
+    // Never change the test user's login items or launch System Settings.
+    assert(mode==2 && !startupGuide);
+    cloudy_startup();
+    assert(!startupGuide);
+    prepareStartupGuide();
+    assert(startupGuide.floatingPanel && !startupGuide.hidesOnDeactivate);
+    StartupDragView *tile=nil;
+    for(NSView *view in startupGuide.contentView.subviews)
+        if([view isKindOfClass:StartupDragView.class])tile=(StartupDragView *)view;
+    assert(tile && [tile acceptsFirstMouse:nil]);
+    assert(!tile.appURL && ![tile dragItemAtPoint:NSZeroPoint]);
+    NSURL *url=[NSURL fileURLWithPath:@"/Applications/Cloudy.app" isDirectory:YES];
+    tile.appURL=url;
+    NSDraggingItem *drag=[tile dragItemAtPoint:NSMakePoint(50,38)];
+    assert([drag.item isEqual:url] && NSWidth(drag.draggingFrame)==64);
+    // Inspect the drag payload without asking the pasteboard server for access
+    // to the user's actual installation.
+    assert([[drag.item pasteboardPropertyListForType:NSPasteboardTypeFileURL] isEqual:url.absoluteString]);
+    NSDragOperation mask=startupOperations(NSDraggingContextOutsideApplication);
+    assert((mask&NSDragOperationCopy) && !(mask&(NSDragOperationDelete|NSDragOperationMove)));
+    assert(startupOperations(NSDraggingContextWithinApplication)==NSDragOperationNone);
+    for (NSNumber *value in @[@(SMAppServiceStatusEnabled),@(SMAppServiceStatusRequiresApproval),
+                              @(SMAppServiceStatusNotRegistered),@(SMAppServiceStatusNotFound)]) {
+        SMAppServiceStatus state=value.integerValue;
+        BOOL on=state==SMAppServiceStatusEnabled, pending=state==SMAppServiceStatusRequiresApproval;
+        showStartupStatus(state);
+        StartupCard *card=(StartupCard *)startupGuide.contentView;
+        assert(card.loginStatus==state);
+        StartupDragView *badge=nil;
+        for(NSView *view in card.subviews)
+            if([view isKindOfClass:StartupDragView.class])badge=(StartupDragView *)view;
+        assert(badge && badge.added==on);
+        NSString *hint=on?@"Added to Login Items":pending?@"Approval required":@"Drag to Open at Login";
+        assert([badge.accessibilityHelp isEqual:hint]);
+        if(on || pending)assert(!badge.appURL && ![badge dragItemAtPoint:NSZeroPoint]);
+        cloudy_begin(660,0);
+        cloudy_startup_row(419,88);
+        StartupRow *row=(StartupRow *)root.subviews.lastObject;
+        assert(row.enabled && row.loginStatus==SMAppServiceStatusNotRegistered);
+        row.loginStatus=state;
+        NSString *action=on?@"Manage Login Items":pending?@"Review Login Items":@"Open at Login";
+        assert([row.title isEqual:action] && [row.accessibilityLabel containsString:action]);
+        assert([row sendAction:row.action to:row.target] && cloudy_event()==88);
+    }
+    closeGuide();
+    assert(!startupGuide);
 }
 
 static void testRefreshShortcut(void) {
@@ -192,6 +317,9 @@ int main(void) { @autoreleasepool {
     profileKey=keyService;
     assert(![NSUserDefaults.standardUserDefaults objectForKey:profileKey]);
     assert(cloudy_start()==2);
+    testGeneralControls();
+    testPlanDetection();
+    testStartupGuide();
     testUpdates();
     assert(syncAnimation(NO).animations.count==2 && fabs(syncAnimation(NO).duration-1.2)<0.001);
     assert(syncAnimation(YES).animations.count==3 && syncAnimation(YES).duration==syncAnimation(NO).duration);
@@ -238,6 +366,9 @@ int main(void) { @autoreleasepool {
     assert(cloudy_validate()==-1);
     secret.stringValue=@"cloudy-local-test";
     assert(cloudy_validate()==1);
+    cloudy_detect(testID,32,1);
+    assert(cloudy_event()==-2 && cloudy_status()==200 && lookupToken && !secret.enabled);
+    assert([[[NSJSONSerialization JSONObjectWithData:reply options:0 error:nil] objectForKey:@"kind"] isEqual:@1]);
     cloudy_send("{}",2,1);
     assert(cloudy_event()==-2 && cloudy_status()==200);
     assert(!storedToken());
@@ -252,6 +383,16 @@ int main(void) { @autoreleasepool {
     int result=cloudy_event();
     int status=cloudy_status();
     BOOL delivered=cloudy_read(2,out,2)==2 && memcmp(out,"{}",2)==0;
+    fixtureMode=3;
+    cloudy_detect(testID,32,0);
+    assert(cloudy_event()==-2 && cloudy_status()==403 && lookupToken);
+    assert([[[NSJSONSerialization JSONObjectWithData:reply options:0 error:nil] objectForKey:@"kind"] isEqual:@0]);
+    cloudy_send("{}",2,0);
+    assert(cloudy_event()==-2 && cloudy_status()==200 && !lookupToken);
+    fixtureMode=0;
+    cloudy_detect(testID,32,0);
+    cloudy_cancel();
+    assert(!lookupToken && !reply);
     testActivity();
     assert(cloudy_forget()==1);
     assert(!storedToken() && cloudy_read(0,NULL,0)==0);
@@ -261,6 +402,6 @@ int main(void) { @autoreleasepool {
     cloudy_schedule(1);
     assert(cloudy_event()==-1);
     cloudy_schedule(0);
-    puts("Native bridge passed: Settings focus, refresh shortcut, input, request, Keychain, preferences, cancellation, timer, disconnect, optional build status, deployment checks, permission denial, silent updater failures, single-click restart.");
+    puts("Native bridge passed: subscription detection and fallback, startup status and drag, Settings focus, refresh shortcut, input, request, Keychain, preferences, cancellation, timer, disconnect, optional build status, deployment checks, permission denial, silent updater failures, single-click restart.");
     return 0;
 }}

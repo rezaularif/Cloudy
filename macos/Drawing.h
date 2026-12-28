@@ -49,7 +49,7 @@ static NSImage *glyph(NSString *name) {
     NSImage *im=images[name];
     if(!im) {
         im=[[NSImage alloc] initWithContentsOfFile:resource([NSString stringWithFormat:@"Icons/%@.svg",name])];
-        if(im) { im.template=![name isEqual:@"cloudflareworkers"]; images[name]=im; }
+        if(im) { im.template=![name hasPrefix:@"cloudflare"]; images[name]=im; }
     }
     return im;
 }
@@ -62,7 +62,7 @@ static NSImage *tintedGlyph(NSString *name,CGFloat size,int tint) {
     }];
 }
 static void drawIcon(NSString *name,NSRect b,int tint) {
-    NSImage *icon=[name isEqual:@"cloudflareworkers"]?glyph(name):tintedGlyph(name,NSWidth(b),tint);
+    NSImage *icon=[name hasPrefix:@"cloudflare"]?glyph(name):tintedGlyph(name,NSWidth(b),tint);
     [icon drawInRect:b fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
 }
 static void sky(NSRect b,BOOL dark) {
@@ -300,7 +300,8 @@ typedef void (^Paint)(BOOL dark);
     CGFloat x=round((NSWidth(self.bounds)-size.width)/2);
     if(self.inlineIcon){
         x=self.leadingIcon?8:NSWidth(self.bounds)-size.width-27;
-        drawIcon(self.inlineIcon,NSMakeRect(self.leadingIcon?x:x+size.width+5,7,14,14),2);
+        drawIcon(self.inlineIcon,NSMakeRect(self.leadingIcon?x:x+size.width+5,7,14,14),_style==4?4:_style==3?2:0);
+        if([self.inlineIcon isEqual:@"github"]) drawIcon(@"arrow-up-right",NSMakeRect(x+size.width+23,8,12,12),1);
         if(self.leadingIcon)x+=19;
     }
     [self.title drawAtPoint:NSMakePoint(x,round((NSHeight(self.bounds)-size.height)/2)) withAttributes:a];

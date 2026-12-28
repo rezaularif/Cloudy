@@ -6,3 +6,6 @@ Used as interface artwork within Cloudy. Source set nucleo-ui-essential-outline-
 Cloudflare Workers mark by Cloudflare, supplied via Simple Icons.
 https://cdn.simpleicons.org/cloudflareworkers/F38020
 Cloudy is an independent monitor for Cloudflare Workers.
+
+GitHub icon from Nucleo Social Media. GitHub is a trademark of GitHub, Inc.
+Cloudflare logo by Cloudflare, Inc. https://www.cloudflare.com/press-kit/

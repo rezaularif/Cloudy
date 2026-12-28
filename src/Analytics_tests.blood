@@ -41,8 +41,8 @@ test "empty analytics are distinct from inaccessible or incomplete responses" {
 test "time ranges never restrict account quota and Worker names stay strings" {
     let q = test_query()
     q.worker = "a\"} invalid"
-    q.profile.paid = true
     q.now = unix("2026-03-31T23:59:59Z")
+    q.plan = sample_plan(true, q.now)
     let payload = std.json.decode<Payload>(request(q))?
     assert payload.query.starts_with("query Cloudy")
     assert !payload.query.contains("mutation")
@@ -54,8 +54,8 @@ test "time ranges never restrict account quota and Worker names stay strings" {
 
 test "sum all period chunks and support accounts with basic fields only" {
     let q = test_query()
-    q.profile.paid = true
     q.now = unix("2026-04-15T12:00:00Z")
+    q.plan = sample_plan(true, q.now)
     q.level = 2
     let raw = r#"{"data":{"viewer":{"accounts":[{"total":[],"scripts":[],"trend":[],
       "usage0":[{"sum":{"requests":9}}],"usage1":[],"usage2":[{"sum":{"requests":14}}]}]}}}"#
@@ -78,8 +78,8 @@ test "recent counts and UTC minute bins stay attached after sorting" {
     assert s.workers[0].spark.len() == 15 && s.workers[0].spark[0] == 4.0 && s.workers[0].spark[14] == 7.0
     assert s.workers[1].spark.is_empty()
     assert request(q).contains("pulse:")
-    q.profile.paid = true
     q.now = unix("2026-03-31T23:59:59Z")
+    q.plan = sample_plan(true, q.now)
     assert request(q).split("workersInvocationsAdaptive").len() <= 11
     assert request(q).contains("usage4:")
 }

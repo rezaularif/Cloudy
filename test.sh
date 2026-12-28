@@ -10,5 +10,5 @@ mkdir -p "$tmp/build"
 cp -R src macos package.blood "$tmp/"
 cp -R build/SparkleHeaders "$tmp/build/"
 (cd "$tmp" && blood test && blood check && blood lint)
-xcrun clang -fobjc-arc -Wall -Wextra -Werror tests/BridgeTests.m -framework AppKit -framework QuartzCore -framework Security -framework Foundation -o build/CloudyBridgeTests
+xcrun clang -fobjc-arc -Wall -Wextra -Werror tests/BridgeTests.m -framework AppKit -framework QuartzCore -framework Security -framework Foundation -framework ServiceManagement -o build/CloudyBridgeTests
 build/CloudyBridgeTests --capture

@@ -13,19 +13,20 @@ fn unix(date: str) -> i64 {
 }
 
 test "UTC midnight resets the free allowance" {
-    let d = period(Profile {}, unix("2026-03-01T23:59:59Z"))
+    let d = period(Plan { kind: PLAN_FREE }, unix("2026-03-01T23:59:59Z"))
     assert iso(d.start) == "2026-03-01T00:00:00Z"
     assert iso(d.end) == "2026-03-02T00:00:00Z"
-    assert period(Profile {}, d.end).start == d.end
+    assert period(Plan { kind: PLAN_FREE }, d.end).start == d.end
 }
 
-test "paid anchors handle short months, leap years and year boundaries" {
-    let p = Profile { paid: true, day: 31 }
-    let d = period(p, unix("2024-03-01T15:00:00Z"))
-    assert iso(d.start) == "2024-02-29T00:00:00Z"
-    assert iso(d.end) == "2024-03-31T00:00:00Z"
-    assert iso(period(p, unix("2026-01-07T08:00:00Z")).start) == "2025-12-31T00:00:00Z"
-    assert iso(period(p, unix("2026-02-28T00:00:00Z")).end) == "2026-03-31T00:00:00Z"
+test "paid periods use the exact UTC subscription timestamps and recheck at rollover" {
+    let now = unix("2024-03-01T15:00:00Z")
+    let p = Plan { kind: PLAN_PAID, checked: now, start: unix("2024-02-29T12:30:00Z"), end: unix("2024-03-29T12:30:00Z") }
+    assert period(p, now).start == p.start && period(p, now).end == p.end
+    assert !check_due(p, now + 60) && check_due(p, now + 14400)
+    assert !valid_cycle(p, p.end) && check_due(p, p.end)
+    assert !valid_cycle(Plan { start: 1, end: now + 60 }, now)
+    assert period(Plan { kind: NO_BILLING }, now).start == unix("2024-03-01T00:00:00Z")
 }
 
 test "Cloudflare standard example and free remaining" {
@@ -43,4 +44,21 @@ test "small, large, empty and fractional values" {
     assert percent(50.0, 100.0) == "50%"
     assert valid_account("0123456789ABCDEF0123456789abcdef")
     assert !valid_account("0123456789ABCDEF0123456789abcdeZ")
+}
+
+test "plan responses default to analytics only and recheck after denial" {
+    let now = unix("2026-12-15T17:20:00Z")
+    let plan = std.json.decode<Plan>(r#"{"kind":0,"start":0,"end":0}"#)?
+    assert plan.kind == NO_BILLING && plan.checked == 0
+    plan.checked = now
+    assert !check_due(plan, now + 300) && check_due(plan, now + 3600)
+    let a = App {}
+    a.snapshot.plan = plan
+    assert !known(a) && !paid(a)
+    a.snapshot.plan = sample_plan(false, now)
+    assert known(a) && !paid(a)
+    a.snapshot.plan = sample_plan(true, now)
+    assert known(a) && paid(a)
+    a.snapshot.plan = Plan {}
+    assert !known(a) && !paid(a)
 }

@@ -50,6 +50,14 @@ void cloudy_capture(const void *s,size_t n) { @autoreleasepool {
     [window setContentSize:root.frame.size];
     NSView *view=root;
     if([name isEqual:@"TokenGuide"]){prepareGuide();view=guide.contentView;}
+    if([name isEqual:@"Startup"]){prepareStartupGuide();view=startupGuide.contentView;}
+    if([name isEqual:@"StartupEnabled"]){
+        prepareStartupGuide();showStartupStatus(SMAppServiceStatusEnabled);view=startupGuide.contentView;
+    }
+    if([name isEqual:@"SettingsEnabled"]){
+        for(NSView *v in view.subviews)if([v isKindOfClass:StartupRow.class])
+            ((StartupRow *)v).loginStatus=SMAppServiceStatusEnabled;
+    }
     [view layoutSubtreeIfNeeded];
     // A visual gap between icons is insufficient if their hover regions
     // still overlap. Check the actual AppKit control frames on every screen.

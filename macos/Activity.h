@@ -1,19 +1,6 @@
 // Read-only, opt-in Workers Builds watcher. Keep API payloads (which may
 // include repository metadata) off the UI queue. Retain only display fields.
 typedef NS_ENUM(NSInteger, Phase) { Queued=1, Building, Deployed, Failed, Passed, Cancelled, Rollout, Skipped };
-static NSString *field(id x) {return [x isKindOfClass:NSString.class]?x:@"";}
-static NSDictionary *object(id x) {return [x isKindOfClass:NSDictionary.class]?x:@{};}
-static NSArray *array(id x) {return [x isKindOfClass:NSArray.class]?x:@[];}
-static NSInteger epoch(id raw){
-    if(!field(raw).length)return 0;
-    static NSISO8601DateFormatter *dates,*fractional;
-    static dispatch_once_t once;
-    dispatch_once(&once,^{
-        dates=[NSISO8601DateFormatter new];fractional=[NSISO8601DateFormatter new];
-        fractional.formatOptions=NSISO8601DateFormatWithInternetDateTime|NSISO8601DateFormatWithFractionalSeconds;
-    });
-    return (NSInteger)([fractional dateFromString:raw]?:[dates dateFromString:raw]).timeIntervalSince1970;
-}
 static NSString *phaseName(NSInteger p) {
     return @[@"",@"Queued",@"Building",@"Deployed",@"Build failed",@"Build passed",@"Canceled",@"Rolling out",@"Skipped"][p];
 }

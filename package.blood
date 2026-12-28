@@ -7,7 +7,7 @@ Package {
         macos: Link {
             c_sources: ["macos/Bridge.m"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["AppKit", "Security", "Foundation", "QuartzCore"]
+            frameworks: ["AppKit", "Security", "Foundation", "QuartzCore", "ServiceManagement"]
         }
     }
 }

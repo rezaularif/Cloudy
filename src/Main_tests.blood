@@ -1,14 +1,14 @@
 namespace cloudy
 
 test "saved profile round-trips with no token field" {
-    let original = Profile { account: "0123456789abcdef0123456789abcdef", paid: true, day: 31, refresh: 3, display: 2 }
+    let original = Profile { account: "0123456789abcdef0123456789abcdef", refresh: 3, display: 2 }
     let saved = std.json.encode(original)
     assert !saved.contains("token")
     let restored = std.json.decode<Profile>(saved)?
-    assert valid_profile(restored) && restored.account == original.account && restored.paid
-    assert restored.day == 31 && cadence(restored.refresh) == 0
+    assert valid_profile(restored) && restored.account == original.account
+    assert cadence(restored.refresh) == 0
     assert cadence(0) == 60 && cadence(1) == 300 && cadence(2) == 900
-    restored.day = 0
+    restored.refresh = 4
     assert !valid_profile(restored)
 }
 
@@ -56,7 +56,8 @@ test "each preview range keeps the same billing usage and correct Worker totals"
 
 test "legacy profiles preserve settings and never opt in automatically" {
     let p = std.json.decode<Profile>(r#"{"account":"0123456789abcdef0123456789abcdef","paid":true,"day":5,"refresh":2,"display":1}"#)?
-    assert p.paid && !p.watch && p.refresh == 2 && p.appearance == 0
+    assert !std.json.encode(p).contains("paid") && !std.json.encode(p).contains("day")
+    assert !p.watch && p.refresh == 2 && p.appearance == 0
 }
 
 test "appearance survives restart and invalid choices are rejected" {

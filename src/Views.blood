@@ -14,7 +14,8 @@ priv fn line(y: i32) needs { Mac } { Mac.shape(22, y, 356, 1, 0, 8) }
 priv fn flag(b: bool) -> i32 { if b { 1 } else { 0 } }
 priv fn action(a: App, code: i32) -> i32 { if a.busy { 0 } else { code } }
 
-fn paid(a: App) -> bool { if a.preview { a.draft.paid } else { a.profile.paid } }
+fn paid(a: App) -> bool { a.snapshot.plan.kind == PLAN_PAID }
+fn known(a: App) -> bool { paid(a) || a.snapshot.plan.kind == PLAN_FREE }
 
 priv fn header(a: App) needs { Mac } {
     if a.page == .Overview || a.page == .Connect || a.page == .Confirm {
@@ -23,7 +24,10 @@ priv fn header(a: App) needs { Mac } {
     } else {
         Mac.link_button(if a.page == .Details && a.from_list { "All Workers" } else { "Dashboard" }, "arrow-left", 13, 15, 109, 1, BACK)
     }
-    if a.page == .Overview {
+    if a.page == .Overview && a.snapshot.now > 0 && !known(a) && a.update == 0 {
+        Mac.shape(128, 21, 92, 19, 6, 19)
+        Mac.label("Analytics only", 128, 23, 92, 11, 1, 1, 1)
+    } else if a.page == .Overview && known(a) {
         Mac.shape(128, 21, 39, 19, 6, 9)
         Mac.label(if paid(a) { "Paid" } else { "Free" }, 128, 23, 39, 11, 1, 17, 1)
     }
@@ -38,7 +42,7 @@ priv fn header(a: App) needs { Mac } {
         if a.page == .Overview { Mac.segment("Free|Paid", 213, 16, 102, flag(paid(a)), PLAN) }
         Mac.button("Exit", 324, 16, 52, 26, 3, OPTIONS)
     } else if a.page == .Connect || a.page == .Confirm {
-        text(read_mac(5), 128, 23, 75, 11, 2, 1)
+        if a.update == 0 || a.page == .Confirm { text(read_mac(5), 128, 23, 75, 11, 2, 1) }
         if !a.profile.account.is_empty() {
             Mac.button("Cancel", 216, 15, 65, 28, 3, BACK)
             Mac.shape(289, 22, 1, 15, 0, 13)
@@ -61,25 +65,10 @@ priv fn warning(message: str, y: i32) needs { Mac } {
     if cut < message.len() { center(message[cut..message.len()].trim(), y + 16, 12, 1, 4) }
 }
 
-priv fn setup(a: App) needs { Mac } {
-    let saved = !a.profile.account.is_empty()
-    let y: i32 = if saved { 115 } else { 244 }
-    let row = y + 160
-    let prefs = row + 38 + flag(a.draft.paid) * 36 + flag(saved) * 36
-    let submit = prefs + flag(saved) * 133 + flag(!a.error.is_empty()) * 42 + 9
-    Mac.begin(submit + 133, 0)
-    Mac.art(0, 0, 400, y - 23, 3)
-    header(a)
-    if saved {
-        text("Settings", 22, 57, 300, 22, 1, 0)
-    } else {
-        Mac.art(0, 46, 400, 90, 2)
-        center("Connect Cloudflare", 149, 24, 4, 0)
-        center("See your Workers usage in the menu bar.", 184, 13, 0, 1)
-    }
+priv fn credentials(a: App, y: i32, saved: bool) needs { Mac } {
     text("Account ID", 22, y - 23, 162, 13, 1, 0)
     text("API token", 22, y + 48, 155, 13, 1, 0)
-    Mac.link_button("Create token", "external-link", 269, y + 42, 116, 0, action(a, TOKENS))
+    Mac.link_button("Create token", "arrow-up-right", 269, y + 42, 116, 0, action(a, TOKENS))
     for i in 0..2 {
         let top = y + i.to_i32() * 71
         Mac.shape(22, top, 356, 39, 10, 8)
@@ -90,40 +79,101 @@ priv fn setup(a: App) needs { Mac } {
     Mac.symbol("shield-check", "Read-only access", 16, y + 113, 15, 1, 0)
     text("Account Analytics · Read", 46, y + 119, 194, 12, 0, 1)
     Mac.link_button("Token guide", "book-open", 274, y + 113, 111, 1, GUIDE)
-    line(row - 13)
-    text("Workers plan", 22, row + 5, 165, 13, 1, 0)
-    Mac.segment("Free|Paid", 225, row, 153, flag(a.draft.paid), action(a, PLAN))
-    if a.draft.paid {
-        text("Billing cycle starts", 22, row + 40, 163, 13, 0, 0)
-        let days = "Day 1 of month"
-        for d in 2..=31 { days.push("|Day $d of month") }
-        Mac.select(days, 195, row + 35, 185, a.draft.day.to_i32() - 1, action(a, DAY))
-    }
-    if saved {
-        text("Appearance", 22, prefs - 32, 150, 13, 0, 0)
-        Mac.segment("System|Light|Dark", 195, prefs - 37, 183, a.draft.appearance, action(a, APPEARANCE))
-        text("Auto-refresh", 22, prefs + 4, 150, 13, 0, 0)
-        Mac.select("Every minute|Every 5 minutes|Every 15 minutes|Manual", 195, prefs - 1, 185, a.draft.refresh, action(a, INTERVAL))
-        text("Menu bar", 22, prefs + 40, 150, 13, 0, 0)
-        let choices = "Icon only|Requests used|Quota used (%)"
-        if a.draft.paid { choices.push("|Est. Workers cost") }
-        Mac.select(choices, 195, prefs + 35, 185, a.draft.display, action(a, DISPLAY))
-        text("Build status", 22, prefs + 77, 150, 13, 1, 0)
-        Mac.segment("Off|On", 225, prefs + 70, 153, flag(a.draft.watch), action(a, WATCH))
-        text("Optional · Requires Workers → Metadata Read-Only", 22, prefs + 107, 356, 12, 0, 1)
-    }
-    if !a.error.is_empty() { warning(a.error, submit - 41) }
-    let title = if a.busy { "Checking access…" } else if saved { "Save changes" } else { "Connect account" }
-    Mac.button(title, 22, submit, 356, 39, 1, action(a, CONNECT))
-    if saved {
-        Mac.button("Disconnect account…", 99, submit + 46, 202, 29, 4, action(a, DISCONNECT))
+}
+
+priv fn general_settings(a: App) needs { Mac } {
+    // Retain any unfinished edits in the native secure field across tab changes.
+    Mac.input(a.draft.account, 151, 2)
+    Mac.symbol("contrast", "", 16, 123, 16, 1, 0)
+    text("Appearance", 48, 129, 148, 13, 0, 0)
+    Mac.select("System|Light|Dark", 208, 124, 172, a.draft.appearance, action(a, APPEARANCE))
+    Mac.symbol("window", "", 16, 169, 16, 1, 0)
+    text("Menu bar", 48, 175, 148, 13, 0, 0)
+    let choices = "Icon only|Requests used"
+    if known(a) { choices.push("|Quota used (%)") }
+    if paid(a) { choices.push("|Est. Workers cost") }
+    let display = if (!known(a) && a.draft.display == 2) || (!paid(a) && a.draft.display == 3) { 1 } else { a.draft.display }
+    Mac.select(choices, 208, 170, 172, display, action(a, DISPLAY))
+    Mac.symbol("refresh", "", 16, 215, 16, 1, 0)
+    text("Auto-refresh", 48, 221, 150, 13, 0, 0)
+    Mac.select("Every minute|Every 5 minutes|Every 15 minutes|Manual", 208, 216, 172, a.draft.refresh, action(a, INTERVAL))
+    Mac.startup_row(261, action(a, STARTUP))
+    line(305)
+    Mac.symbol("rocket", "", 16, 317, 16, 1, 0)
+    text("Build status", 48, 323, 165, 13, 1, 0)
+    Mac.toggle(flag(a.draft.watch), action(a, WATCH))
+    text("Uses Workers → Metadata Read-Only.", 48, 346, 330, 12, 0, 1)
+}
+
+priv fn account_settings(a: App) needs { Mac } {
+    credentials(a, 151, true)
+    line(315)
+    Mac.symbol("cloudflareworkers", "", 16, 332, 18, 10, 0)
+    let plan = a.snapshot.plan
+    if known(a) {
+        text(if paid(a) { "Workers Paid" } else { "Workers Free" }, 48, 338, 174, 13, 1, 0)
+        Mac.symbol("check", "", 298, 332, 14, 3, 0)
+        right("Detected", 324, 338, 54, 12, 1, 3)
+        Mac.symbol(if paid(a) { "calendar" } else { "clock" }, "", 16, 374, 16, 1, 0)
+        text(if paid(a) { "Billing cycle" } else { "Daily reset" }, 48, 380, 130, 13, 0, 0)
+        let cycle = if paid(a) { "${date_label(plan.start)} – ${date_label(plan.end - 1)} UTC" } else { "Midnight UTC" }
+        right(cycle, 185, 380, 193, 13, 0, 1)
     } else {
-        Mac.button("Preview with sample data", 87, submit + 47, 226, 29, 3, action(a, PREVIEW))
+        text("Workers plan", 48, 338, 174, 13, 1, 0)
+        right(if a.busy { "Checking…" } else { "Unavailable" }, 212, 338, 166, 12, 0, 1)
+        if plan.kind == NO_BILLING {
+            text("Add Billing → Read to see your plan and limits.", 48, 374, 330, 12, 0, 1)
+            text("Traffic stats still work without it.", 48, 391, 330, 12, 0, 1)
+        } else {
+            text("Cloudy couldn’t verify your Workers plan.", 48, 374, 330, 12, 0, 1)
+            text("Refresh the dashboard to check again.", 48, 391, 330, 12, 0, 1)
+        }
     }
-    Mac.shape(0, submit + 88, 400, 45, 0, 19)
-    line(submit + 88)
-    Mac.symbol("lock", "", 67, submit + 96, 14, 1, 0)
-    text("Your token stays in macOS Keychain.", 97, submit + 102, 265, 12, 0, 1)
+    line(420)
+    Mac.link_button("Disconnect account…", "unlink", 15, 435, 186, 1, action(a, DISCONNECT))
+    Mac.symbol("lock", "", 249, 435, 14, 1, 0)
+    right("Saved in Keychain", 273, 441, 105, 12, 0, 1)
+}
+
+priv fn setup(a: App) needs { Mac } {
+    let saved = !a.profile.account.is_empty()
+    let submit: i32 = (if !saved { 524 } else if a.account_tab { 496 } else { 387 }) + flag(!a.error.is_empty()) * 42
+    Mac.begin(submit + (if saved { 102 } else { 133 }), 0)
+    if saved {
+        Mac.art(0, 0, 400, 104, 3)
+        Mac.art(22, 18, 30, 30, 1)
+        text("Settings", 62, 20, 173, 21, 1, 0)
+        right("Cloudy ${read_mac(5)}", 238, 26, 140, 12, 0, 1)
+        line(103)
+        Mac.settings_tabs(flag(a.account_tab), action(a, GENERAL_TAB))
+        if a.account_tab { account_settings(a) } else { general_settings(a) }
+        Mac.button("Cancel", 22, submit, 128, 36, 2, BACK)
+        Mac.button(if a.busy { "Checking access…" } else { "Save changes" }, 160, submit, 218, 36, 1, action(a, CONNECT))
+        Mac.shape(0, submit + 55, 400, 47, 0, 19)
+        line(submit + 55)
+        Mac.link_button("View on GitHub", "github", 15, submit + 64, 154, 1, GITHUB)
+        Mac.button("Quit Cloudy   ⌘Q", 260, submit + 64, 126, 28, 0, QUIT)
+    } else {
+        Mac.art(0, 0, 400, 221, 3)
+        header(a)
+        Mac.art(0, 46, 400, 90, 2)
+        center("Connect Cloudflare", 149, 24, 4, 0)
+        center("See your Workers usage in the menu bar.", 184, 13, 0, 1)
+        credentials(a, 244, false)
+        line(424)
+        Mac.symbol("cloudflareworkers", "", 16, 434, 18, 10, 0)
+        text("Automatic plan detection", 48, 440, 234, 13, 1, 0)
+        right("Optional", 282, 440, 96, 12, 0, 1)
+        text("Add Billing → Read to show your Workers plan and", 48, 464, 330, 12, 0, 1)
+        text("usage limits. Traffic stats work without it.", 48, 481, 330, 12, 0, 1)
+        Mac.button(if a.busy { "Checking access…" } else { "Connect account" }, 22, submit, 356, 39, 1, action(a, CONNECT))
+        Mac.button("Preview with sample data", 87, submit + 47, 226, 29, 3, action(a, PREVIEW))
+        Mac.shape(0, submit + 88, 400, 45, 0, 19)
+        line(submit + 88)
+        Mac.symbol("lock", "", 67, submit + 96, 14, 1, 0)
+        text("Your token stays in macOS Keychain.", 97, submit + 102, 265, 12, 0, 1)
+    }
+    if !a.error.is_empty() { warning(a.error, submit - 37) }
 }
 
 priv fn confirm(a: App) needs { Mac } {
@@ -170,18 +220,27 @@ priv fn cost(m: Metrics) -> str {
 
 priv fn allowance(a: App, now: i64) needs { Mac } {
     let s = a.snapshot
-    let p = if a.preview { a.draft } else { a.profile }
-    let cycle = period(p, s.now)
+    if !known(a) {
+        text(quantity(s.usage.requests), 22, 61, 245, 36, 4, 0)
+        text("requests used today", 22, 114, 228, 13, 0, 1)
+        right("${s.workers.len()}", 266, 80, 112, 21, 4, 0)
+        right("active Workers", 253, 114, 125, 12, 0, 1)
+        Mac.symbol("lock", "", 15, 149, 14, 1, 0)
+        text(if s.plan.kind == NO_BILLING { "Plan limits need Billing Read" } else { "Plan limits unavailable" }, 42, 155, 225, 12, 0, 1)
+        Mac.link_button("Token guide", "book-open", 274, 149, 111, 0, GUIDE)
+        return
+    }
+    let cycle = period(s.plan, s.now)
     let left = std.num.max<i64>(cycle.end - now, 0)
-    let limit = request_limit(p.paid)
+    let limit = request_limit(paid(a))
     let used = s.usage.requests
     let extra = used > limit
     let amount_left = if extra { used - limit } else { limit - used }
     let main = quantity(used)
-    let label = if p.paid { "requests used this cycle" } else { "requests used today" }
-    text(main, 22, 61, 238, if main.len() > 9 { 32 } else if p.paid { 36 } else { 40 }, 4, 0)
+    let label = if paid(a) { "requests used this cycle" } else { "requests used today" }
+    text(main, 22, 61, 238, if main.len() > 9 { 32 } else if paid(a) { 36 } else { 40 }, 4, 0)
     text(label, 22, 114, 240, 13, 0, 1)
-    if p.paid {
+    if paid(a) {
         right(if s.has_cpu { cost(s.usage) } else { "—" }, 252, 78, 126, 21, 4, 0)
         right("estimated cost", 241, 115, 137, 12, 0, 1)
         paid_meter("Requests", used, limit, "", 144)
@@ -465,8 +524,8 @@ priv fn details(a: App) needs { Mac } {
     row("CPU p50 / p99", "${ms(m.p50, m.requests)} / ${ms(m.p99, m.requests)}", 579)
     row("Wall time p50 / p99", if s.detailed { "${ms(m.wall50, m.requests)} / ${ms(m.wall99, m.requests)}" } else { "Unavailable" }, 611)
     line(641)
-    row("HTTP CPU limit", if paid(a) { "30 s default · 5 min max" } else { "10 ms" }, 653)
-    row("Subrequests / invocation", if paid(a) { "10,000 default" } else { "50" }, 680)
+    row("HTTP CPU limit", if !known(a) { "Unavailable" } else if paid(a) { "30 s default · 5 min max" } else { "10 ms" }, 653)
+    row("Subrequests / invocation", if !known(a) { "Unavailable" } else if paid(a) { "10,000 default" } else { "50" }, 680)
 }
 
 priv fn footer(a: App, now: i64, y: i32) needs { Mac } {
@@ -498,10 +557,11 @@ fn caption(a: App) needs { Mac } {
     let status = if a.preview { " Demo" } else if a.profile.account.is_empty() { "" }
         else if !a.error.is_empty() && s.now == 0 && a.page != .Connect { " !" }
         else if a.profile.display == 0 { "" }
-        else if s.now == 0 { " …" } else if a.profile.display == 2 { " $pct" }
+        else if s.now == 0 { " …" } else if a.profile.display == 2 && known(a) { " $pct" }
         else if a.profile.display == 3 && paid(a) { if s.has_cpu { " ${cost(s.usage)}" } else { " —" } }
         else { " ${compact(value)}" }
     let hint = if a.preview { "Cloudy · Sample data" } else if s.now == 0 { "Cloudy · Cloudflare Workers" }
+        else if !known(a) { "Cloudy · ${grouped(value)} requests today · Plan unavailable" }
         else { "Cloudy · ${grouped(value)} requests used · $pct of plan (estimated)\n${remaining_hint(value, paid(a))}" }
     if !a.error.is_empty() && a.page != .Connect && s.now != 0 {
         status.push(" !")
