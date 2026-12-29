@@ -1,0 +1,181 @@
+namespace cloudy
+
+// The Workers dashboard reads events.workersInvocations. GraphQL's errors
+// counter groups some stream failures with cancellations instead.
+@derive(std.Json)
+struct WorkerParams { worker: str }
+@derive(std.Json)
+struct WorkerSQL { query: str, params: WorkerParams }
+
+struct KeyMetrics {
+    current: Vec<f64> = []
+    previous: Vec<f64> = []
+    series: Vec<Vec<f64>> = []
+    pending: bool = false
+    complete_outcomes: bool = false
+}
+
+const INVOCATIONS: u64 = 0
+const ERROR_RATE: u64 = 1
+const CPU_P99: u64 = 3
+const WALL_P99: u64 = 4
+const FAILED_COUNT: u64 = 6
+const CLIENT_COUNT: u64 = 7
+
+fn worker_sql(worker: str, now: i64, range: i32, trend: bool) -> str {
+    let start = now - interval(range)
+    let from = if trend { start } else { start - interval(range) }
+    let unit = match range { 0 | 1 => "'1' MINUTE", 3 => "'1' HOUR", _ => "'15' MINUTE" }
+    let group = if trend { "toUnixTimestamp(toStartOfInterval(timestamp, INTERVAL $unit))" }
+        else { "if(toUnixTimestamp(timestamp) >= $start,1,0)" }
+    // COUNT and countIf are weighted by the service. The quantiles need an
+    // explicit sample weight. Only the first invocation of an isolate reports
+    // its startup time. Give other invocations zero weight for this percentile.
+    let query = "SELECT $group AS slot, COUNT(*) AS invocations, "
+    query.push("countIf(status != 'success' AND status != 'clientDisconnected') AS failed, ")
+    query.push("countIf(status = 'clientDisconnected') AS canceled, ")
+    query.push("quantileWeighted(0.99, requestDurationUs, sampleInterval) AS duration, ")
+    query.push("quantileWeighted(0.99, cpuTimeUs, sampleInterval) AS cpu, ")
+    query.push("quantileWeighted(0.99, wallTimeUs, sampleInterval) AS wall, ")
+    query.push("countIf(startupCpuTimeUs > 0) AS starts, ")
+    query.push("quantileWeighted(0.99, startupCpuTimeUs, if(startupCpuTimeUs > 0,sampleInterval,0)) AS startup ")
+    query.push(r#"FROM events.workersInvocations WHERE scriptName = $worker AND isPreview = 0 "#)
+    query.push("AND timestamp >= '${iso(from)}' AND timestamp < '${iso(now)}' GROUP BY slot LIMIT 200")
+    std.json.encode(WorkerSQL { query, params: WorkerParams { worker: worker.clone() } })
+}
+
+priv fn opt_ms(row: std.json.Cursor, name: str) -> f64 fails { std.json.Bad, Problem } {
+    let .Some(n) = row.opt_f64(name)? else { return -1.0 }
+    if !std.f64.is_finite(n) || n < 0.0 || n > 1.0e22 { fail .Invalid }
+    n / 1000.0
+}
+
+// Counts, percentage, then four timings in milliseconds. -1 means no samples.
+priv fn key_values(row: std.json.Cursor) -> Vec<f64> fails { std.json.Bad, Problem } {
+    let n = analytics_number(row, "invocations")?
+    let failed = analytics_number(row, "failed")?
+    let canceled = analytics_number(row, "canceled")?
+    let starts = analytics_number(row, "starts")?
+    if n <= 0.0 || failed + canceled > n || starts > n { fail .Invalid }
+    let startup = if starts > 0.0 { opt_ms(row, "startup")? } else { -1.0 }
+    [n, failed * 100.0 / n, opt_ms(row, "duration")?, opt_ms(row, "cpu")?, opt_ms(row, "wall")?, startup, failed, canceled]
+}
+
+fn read_totals(body: [u8]) -> KeyMetrics fails { std.json.Bad, Problem } {
+    let root = std.json.Cursor.new(body)
+    let rows = root.field("data")?
+    let result = KeyMetrics {}
+    while rows.next_elem()? is .Some(row) {
+        let slot = analytics_number(row, "slot")?
+        if slot == 1.0 && result.current.is_empty() { result.current = key_values(row)? }
+        else if slot == 0.0 && result.previous.is_empty() { result.previous = key_values(row)? }
+        else { fail .Invalid }
+    }
+    if result.current.is_empty() {
+        if result.previous.is_empty() { fail .Invalid }
+        result.current = [0.0, -1.0, -1.0, -1.0, -1.0, -1.0, 0.0, 0.0]
+    }
+    result
+}
+
+fn read_series(body: [u8], now: i64, range: i32) -> Vec<Vec<f64>> fails { std.json.Bad, Problem } {
+    let root = std.json.Cursor.new(body)
+    let rows = root.field("data")?
+    let start = first_slot(now, range)
+    let size = bucket(range)
+    let len = ((now - 1 - start) / size + 1).to_u64()
+    let series: Vec<Vec<f64>> = []
+    for i in 0..6 { series.push(Vec.filled<f64>(len, if i == 0 { 0.0 } else { -1.0 })) }
+    let found = false
+    while rows.next_elem()? is .Some(row) {
+        let slot = row.field("slot")?.as_i64()?
+        if slot < start || slot >= now || (slot - start) % size != 0 { fail .Invalid }
+        let k = ((slot - start) / size).to_u64()
+        if series[0][k] != 0.0 { fail .Invalid }
+        let values = key_values(row)?
+        for i in 0..6 { series[i][k] = values[i] }
+        found = true
+    }
+    if !found { fail .Invalid }
+    series
+}
+
+fn apply_worker_metrics(mut s: Snapshot, totals: [u8], series: [u8]) {
+    let keys = read_totals(totals) ?? KeyMetrics {}
+    keys.complete_outcomes = s.keys.complete_outcomes
+    keys.series = read_series(series, s.now, s.range) ?? []
+    if !keys.current.is_empty() {
+        s.stats.requests = keys.current[INVOCATIONS]
+        s.stats.errors = keys.current[FAILED_COUNT]
+        s.stats.disconnects = keys.current[CLIENT_COUNT]
+        s.stats.p99 = keys.current[CPU_P99]
+        s.stats.wall99 = keys.current[WALL_P99]
+    }
+    s.keys = keys
+}
+
+fn failed_outcome(status: str) -> bool { status != "success" && status != "clientDisconnected" }
+
+fn reconcile_outcomes(mut s: Snapshot) {
+    if !s.detailed || s.outcomes.is_empty() { return }
+    let total: f64 = 0.0
+    let clients: f64 = 0.0
+    let failed: f64 = 0.0
+    for row in s.outcomes {
+        total += row.requests
+        if row.name == "clientDisconnected" { clients += row.requests }
+        else if failed_outcome(row.name) { failed += row.requests }
+    }
+    if total == s.stats.requests {
+        s.keys.complete_outcomes = true
+        s.stats.disconnects = clients
+        s.stats.errors = failed
+    }
+}
+
+fn has_worker_outcomes(s: Snapshot) -> bool {
+    !s.keys.current.is_empty() || s.keys.complete_outcomes || s.stats.requests == 0.0
+}
+
+fn key_name(i: u64, small: bool) -> str {
+    match i {
+        0 => "Invocations"
+        1 => "Error rate"
+        2 => if small { "Duration P99" } else { "Request duration P99" }
+        3 => if small { "CPU P99" } else { "CPU time P99" }
+        4 => if small { "Wall P99" } else { "Wall time P99" }
+        _ => if small { "Startup P99" } else { "Startup time P99" }
+    }
+}
+
+fn key_value(s: Snapshot, i: u64) -> f64 {
+    if !s.keys.current.is_empty() { return s.keys.current[i] }
+    if i == INVOCATIONS { return s.stats.requests }
+    if s.stats.requests <= 0.0 { return -1.0 }
+    if i == ERROR_RATE && has_worker_outcomes(s) { return s.stats.errors * 100.0 / s.stats.requests }
+    if i == CPU_P99 { return s.stats.p99 }
+    if i == WALL_P99 && s.detailed { return s.stats.wall99 }
+    -1.0
+}
+
+fn key_display(i: u64, value: f64) -> str {
+    if value < 0.0 { return "—" }
+    if i == 0 {
+        if value < 10000.0 { return grouped(value) }
+        if value < 1000000.0 { return "${fixed(value / 1000.0, 2)}k" }
+        return compact(value)
+    }
+    if i == 1 { return percent(value, 100.0) }
+    if value >= 1000.0 { return "${fixed(value / 1000.0, 2)} s" }
+    if value >= 100.0 { return "${fixed(value, 0)} ms" }
+    ms(value, 1.0)
+}
+
+fn comparison(now: f64, prior: f64) -> str {
+    if prior <= 0.0 || now < 0.0 { return "—" }
+    let diff = (now / prior - 1.0) * 100.0
+    if diff == 0.0 { return "0%" }
+    let change = if diff > 0.0 { diff } else { -diff }
+    let value = if change < 0.1 { "<0.1" } else if change > 9999.0 { ">9999" } else { fixed(change, 1) }
+    if diff < 0.0 { "↘ $value%" } else { "↗ $value%" }
+}

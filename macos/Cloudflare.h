@@ -5,15 +5,42 @@ static NSData *candidate, *lookupToken;
 static NSString *field(id x) {return [x isKindOfClass:NSString.class]?x:@"";}
 static NSDictionary *object(id x) {return [x isKindOfClass:NSDictionary.class]?x:@{};}
 static NSArray *array(id x) {return [x isKindOfClass:NSArray.class]?x:@[];}
+static int parseDigits(const char *s,int n,int *out) {
+    int v=0;
+    for(int i=0;i<n;i++){
+        if(s[i]<'0'||s[i]>'9')return 0;
+        v=v*10+(s[i]-'0');
+    }
+    *out=v; return 1;
+}
+// Thread-safe RFC 3339 parser (avoids non-thread-safe NSISO8601DateFormatter across NSURLSession callbacks).
 static NSInteger epoch(id raw){
-    if(!field(raw).length)return 0;
-    static NSISO8601DateFormatter *dates,*fractional;
-    static dispatch_once_t once;
-    dispatch_once(&once,^{
-        dates=[NSISO8601DateFormatter new];fractional=[NSISO8601DateFormatter new];
-        fractional.formatOptions=NSISO8601DateFormatWithInternetDateTime|NSISO8601DateFormatWithFractionalSeconds;
-    });
-    return (NSInteger)([fractional dateFromString:raw]?:[dates dateFromString:raw]).timeIntervalSince1970;
+    NSString *str=field(raw);
+    if(str.length<20)return 0;
+    const char *s=str.UTF8String;
+    if(!s)return 0;
+    int Y,M,D,h,m,sec;
+    if(!parseDigits(s,4,&Y)||s[4]!='-'||!parseDigits(s+5,2,&M)||s[7]!='-'||!parseDigits(s+8,2,&D)||
+       (s[10]!='T'&&s[10]!='t'&&s[10]!=' ')||!parseDigits(s+11,2,&h)||s[13]!=':'||!parseDigits(s+14,2,&m)||
+       s[16]!=':'||!parseDigits(s+17,2,&sec))return 0;
+    if(M<1||M>12||D<1||D>31||h>23||m>59||sec>60)return 0;
+    int maxDay=(M==2)?((Y%4==0&&(Y%100!=0||Y%400==0))?29:28):(M==4||M==6||M==9||M==11)?30:31;
+    if(D>maxDay)return 0;
+    const char *p=s+19;
+    if(*p=='.'){ p++; if(*p<'0'||*p>'9')return 0; while(*p>='0'&&*p<='9')p++; }
+    int tz=0;
+    if(*p=='Z'||*p=='z'){ p++; }
+    else if(*p=='+'||*p=='-'){
+        int sign=*p=='+'?1:-1, oh, om;
+        if(!parseDigits(p+1,2,&oh)||p[3]!=':'||!parseDigits(p+4,2,&om)||oh>23||om>59)return 0;
+        tz=sign*(oh*3600+om*60); p+=6;
+    } else return 0;
+    if(*p!='\0')return 0;
+    int64_t y=Y-(M<=2), era=(y>=0?y:y-399)/400, yoe=y-era*400;
+    int64_t doy=(153*(M+(M>2?-3:9))+2)/5+D-1;
+    int64_t doe=yoe*365+yoe/4-yoe/100+doy;
+    int64_t days=era*146097+doe-719468;
+    return (NSInteger)(days*86400+h*3600+m*60+sec-tz);
 }
 #include "Subscriptions.h"
 
@@ -60,9 +87,6 @@ static NSData *readTokenForRequest(NSString *key,BOOL interactive,NSUInteger ser
 }
 #pragma clang diagnostic pop
 static NSData *readToken(NSString *key) {return readTokenForRequest(key,NO,0);}
-#ifdef CLOUDY_TEST
-static NSData *storedToken(void) { return readToken(@"analytics"); }
-#endif
 
 int cloudy_validate(void) { @autoreleasepool {
     candidate=nil;
@@ -75,7 +99,7 @@ int cloudy_validate(void) { @autoreleasepool {
 }}
 
 int cloudy_save(const void *p,size_t n,int useField) { @autoreleasepool {
-    if (mode==2) return 0;
+    if (capturing) return 0;
     if (useField==1) {
         if (!candidate.length) return 0;
         NSDictionary *update=@{(__bridge id)kSecValueData:candidate};
@@ -92,7 +116,7 @@ int cloudy_save(const void *p,size_t n,int useField) { @autoreleasepool {
     candidate=nil; return 1;
 }}
 int cloudy_remove(const void *p,size_t n) { @autoreleasepool {
-    if (mode==2) return 0;
+    if (capturing) return 0;
     OSStatus rc=SecItemDelete((__bridge CFDictionaryRef)keyQuery(routeKey));
     if (rc!=errSecSuccess && rc!=errSecItemNotFound) return 0;
     if(n)[NSUserDefaults.standardUserDefaults setObject:[NSData dataWithBytes:p length:n] forKey:profileKey];
@@ -101,6 +125,7 @@ int cloudy_remove(const void *p,size_t n) { @autoreleasepool {
 }}
 void cloudy_cancel(void) { @autoreleasepool {
     generation++;
+    cancelMetrics();
     for(NSURLSessionDataTask *request in requests.allValues)[request cancel];
     [requests removeAllObjects];[responses removeAllObjects];
     reply=nil;candidate=nil;lookupToken=nil;lookupKey=nil;
@@ -127,7 +152,7 @@ static void takeResponse(void) {
 // Lookup and analytics share the same generation, cancellation and Keychain
 // policy. A single interactive approval covers the pair of requests.
 static void cloudRequest(NSData *body,NSString *accountID,int useField) {
-    if(mode==2)return;
+    if(capturing)return;
     NSUInteger serial=generation;
     NSString *key=routeKey;
     int slot=routeSlot;
@@ -141,6 +166,7 @@ static void cloudRequest(NSData *body,NSString *accountID,int useField) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if(serial!=generation)return;
             if(!token.length){
+                if(!lookup)cancelMetrics();
                 deliver(slot,-1,nil,key,nil);return;
             }
             NSString *url=lookup?[NSString stringWithFormat:@"https://api.cloudflare.com/client/v4/accounts/%@/subscriptions",accountID]:
@@ -154,6 +180,7 @@ static void cloudRequest(NSData *body,NSString *accountID,int useField) {
             }
             [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
             [req setValue:[@"Bearer " stringByAppendingString:string(token.bytes,token.length)] forHTTPHeaderField:@"Authorization"];
+            if(!lookup && metricQueries)startMetrics([req valueForHTTPHeaderField:@"Authorization"]);
             NSURLSessionDataTask *task=[session dataTaskWithRequest:req completionHandler:^(NSData *result,NSURLResponse *response,NSError *error){
                 NSInteger status=error?0:((NSHTTPURLResponse *)response).statusCode;
                 NSData *payload=lookup?workersPlan(result,status,(NSInteger)NSDate.date.timeIntervalSince1970):
@@ -170,8 +197,7 @@ static void cloudRequest(NSData *body,NSString *accountID,int useField) {
 }
 void cloudy_detect(const void *p,size_t n,int useField) { @autoreleasepool {
     NSString *identifier=string(p,n);
-    NSCharacterSet *hex=[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"];
-    if(identifier.length!=32 || [identifier rangeOfCharacterFromSet:hex.invertedSet].location!=NSNotFound){
+    if(!isHex32(identifier)){
         deliver(routeSlot,400,nil,routeKey,nil);return;
     }
     cloudRequest(nil,identifier,useField);

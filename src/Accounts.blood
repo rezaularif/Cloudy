@@ -131,6 +131,15 @@ struct DirectoryRow {
     section: str = ""
 }
 
+priv fn row_before(a: App, picker: bool, x: DirectoryRow, y: DirectoryRow) -> bool {
+    if picker {
+        let left = a.profile.accounts[x.index].pinned
+        let right = a.profile.accounts[y.index].pinned
+        if left != right { left } else if left { x.index < y.index } else { x.name < y.name }
+    } else if x.issue != y.issue { x.issue }
+    else { x.index < y.index }
+}
+
 fn directory_rows(a: App, picker: bool) -> Vec<DirectoryRow> {
     let rows: Vec<DirectoryRow> = []
     let search = std.text.ascii_lower_str(a.search.trim())
@@ -143,18 +152,14 @@ fn directory_rows(a: App, picker: bool) -> Vec<DirectoryRow> {
         let noun = if state.count == 1 { "Worker" } else { "Workers" }
         let meta = if issue { "Check connection" } else if state.plan.checked == 0 { "Awaiting refresh" }
             else { "$plan · ${state.count} $noun" }
-        rows.push(DirectoryRow { index: i, name: c.name.clone(), meta, issue, selected: picker && a.scope == i + 1,
-            suffix: "•••• ${c.id[28..32]}" })
-    }
-    rows.sort_by { x, y =>
-        if picker {
-            let left = a.profile.accounts[x.index].pinned
-            let right = a.profile.accounts[y.index].pinned
-            if left != right { if left { .Less } else { .Greater } }
-            else if left { x.index.cmp(y.index) }
-            else { x.name.cmp(y.name) }
-        } else if x.issue != y.issue { if x.issue { .Less } else { .Greater } }
-        else { x.index.cmp(y.index) }
+        let item = DirectoryRow { index: i, name: c.name.clone(), meta, issue, selected: picker && a.scope == i + 1,
+            suffix: "•••• ${c.id[28..32]}" }
+        rows.push(item)
+        let j = rows.len() - 1
+        while j > 0 && row_before(a, picker, rows[j], rows[j - 1]) {
+            rows.swap(j, j - 1)
+            j -= 1
+        }
     }
     if picker && !rows.is_empty() && a.profile.accounts[rows[0].index].pinned {
         rows[0].section = "Pinned"

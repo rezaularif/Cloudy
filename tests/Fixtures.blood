@@ -1,0 +1,93 @@
+namespace cloudy
+
+fn fixture_history(now: i64) -> History {
+    History { checked: now, rows: [
+        Change { name: "api-gateway", state: 2, at: now - 42, detail: "main" },
+        Change { name: "image-resizer", state: 3, at: now - 180, detail: "100% of traffic" },
+        Change { name: "edge-auth", state: 4, at: now - 480, detail: "main" },
+        Change { name: "api-gateway", state: 3, at: now - 2160, detail: "100% of traffic" },
+        Change { name: "webhook-router", state: 7, at: now - 3780, detail: "20% / 80% of traffic" }
+    ] }
+}
+
+fn sample_plan(paid: bool, now: i64) -> Plan {
+    if !paid { return Plan { kind: PLAN_FREE, checked: now } }
+    let d = std.time.utc(timestamp(now)).date
+    let first = std.time.Date { day: 1, ..d }
+    Plan { kind: PLAN_PAID, checked: now, start: std.time.days_from_civil(first) * 86400,
+        end: std.time.days_from_civil(std.time.add_months(first, 1)) * 86400 }
+}
+
+fn sample(range: i32, worker: str, now: i64, paid: bool) -> Snapshot {
+    let names: Vec<str> = ["api-gateway", "image-resizer", "edge-auth", "webhook-router", "link-preview"]
+    let counts: Vec<f64> = [28410.0, 15936.0, 7482.0, 2970.0, 1830.0]
+    let errors: Vec<f64> = [9.0, 0.0, 4.0, 0.0, 1.0]
+    let factor: f64 = if paid { 11.0 } else { 1.0 }
+    factor *= interval(range).to_f64() / 86400.0
+    let s = Snapshot { plan: sample_plan(paid, now), range, now, worker: worker.clone() }
+    for i in 0..names.len() {
+        let count = std.f64.round(counts[i] * factor)
+        let bad = std.f64.round(errors[i] * factor)
+        if worker.is_empty() || worker == names[i] {
+            s.stats.requests += count
+            s.stats.errors += bad
+        }
+        if worker.is_empty() { s.workers.push(Worker { name: names[i].clone(), stats: Metrics { requests: count, errors: bad } }) }
+    }
+    s.recent = if paid { 9380.0 } else { 213.0 }
+    let i: u64 = 0
+    for w in mut s.workers {
+        w.recent = std.f64.round(s.recent * w.stats.requests / s.stats.requests)
+        for k in 0..15 { w.spark.push(((k * 17 + k * k * 7 + i * 11) % 29 + 3).to_f64()) }
+        i += 1
+    }
+    let n = s.stats.requests
+    s.stats.cpu = n * 1.63
+    s.stats.subrequests = std.f64.round(n * 0.61)
+    s.stats.p50 = 1.08
+    s.stats.p99 = 4.26
+    s.stats.wall50 = 22.64
+    s.stats.wall99 = 98.35
+    s.stats.bytes = n * 1468.0
+    s.stats.disconnects = std.f64.round(n * 0.00012)
+    let scheduled = std.f64.round(n * 0.05)
+    let redirects = std.f64.round(n * 0.12)
+    let failed = s.stats.errors + s.stats.disconnects
+    s.triggers = [Category { name: "fetch", requests: n - scheduled }, Category { name: "scheduled", requests: scheduled }]
+    s.outcomes = [Category { name: "success", requests: n - failed }]
+    if s.stats.errors > 0.0 { s.outcomes.push(Category { name: "exception", requests: s.stats.errors }) }
+    if s.stats.disconnects > 0.0 { s.outcomes.push(Category { name: "clientDisconnected", requests: s.stats.disconnects }) }
+    s.codes = [Category { name: "HTTP 200", requests: n - scheduled - redirects - failed },
+               Category { name: "HTTP 301", requests: redirects },
+               Category { name: "No HTTP status", requests: scheduled + s.stats.disconnects }]
+    if s.stats.errors > 0.0 { s.codes.push(Category { name: "HTTP 500", requests: s.stats.errors }) }
+    s.usage.requests = if paid { 7160521.0 } else { 34382.0 }
+    s.usage.cpu = if paid { 13427462.0 } else { 97512.0 }
+    let len = ((now - 1 - first_slot(now, range)) / bucket(range) + 1).to_u64()
+    let total: f64 = 0.0
+    let heights: Vec<f64> = [10.0, 21.0, 12.0, 23.0, 13.0, 28.0, 51.0, 29.0, 35.0, 20.0, 13.0, 24.0, 11.0, 17.0, 12.0, 31.0, 62.0, 35.0, 42.0, 21.0, 25.0, 47.0, 37.0, 52.0, 27.0]
+    for i in 0..len {
+        let pos = i.to_f64() / len.to_f64() * 24.0
+        let j = pos.to_u64()
+        let noise = ((i * 73 + i * i * 11 + worker.len()) % 13).to_f64()
+        let point = heights[j] + (heights[j + 1] - heights[j]) * (pos - j.to_f64()) + noise
+        total += point
+        s.points.push(point)
+    }
+    for point in mut s.points { point = std.f64.round(point * n / total) }
+    if !worker.is_empty() && n > 0.0 {
+        let rate = s.stats.errors * 100.0 / n
+        s.keys.current = [n, rate, 133.0, s.stats.p99, s.stats.wall99, 22.6]
+        s.keys.previous = [n * 1.08, 0.042, 104.0, 4.95, 115.46, 17.3]
+        for j in 0..6 {
+            let trend: Vec<f64> = []
+            for k in 0..s.points.len() {
+                let fraction = ((k * (j + 7) + k * k) % 23).to_f64() / 25.0
+                trend.push(if j == 0 { s.points[k] } else if j == 1 && k % 11 != 0 { 0.0 }
+                    else { s.keys.current[j] * (0.4 + fraction) })
+            }
+            s.keys.series.push(trend)
+        }
+    }
+    s
+}

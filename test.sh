@@ -9,6 +9,8 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/build"
 cp -R src macos package.blood "$tmp/"
 cp -R build/SparkleHeaders "$tmp/build/"
-(cd "$tmp" && blood test && blood check && blood lint)
-xcrun clang -fobjc-arc -Wall -Wextra -Werror tests/BridgeTests.m -framework AppKit -framework QuartzCore -framework Security -framework Foundation -framework ServiceManagement -o build/CloudyBridgeTests
-build/CloudyBridgeTests --capture
+(cd "$tmp" && blood check && blood lint)
+cp tests/Fixtures.blood tests/*_tests.blood "$tmp/src/"
+(cd "$tmp" && blood test)
+xcrun clang -fobjc-arc -Wall -Wextra -Werror tests/BridgeTests.m -framework AppKit -framework QuartzCore -framework IOSurface -framework Security -framework Foundation -framework ServiceManagement -o "$tmp/CloudyBridgeTests"
+"$tmp/CloudyBridgeTests"

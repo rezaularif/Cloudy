@@ -1,0 +1,88 @@
+namespace cloudy
+
+test "Worker SQL binds names and compares adjacent production periods" {
+    let now = unix("2026-04-02T18:00:00Z")
+    let worker = "worker'xyz"
+    let totals = std.json.decode<WorkerSQL>(worker_sql(worker, now, ONE_WEEK, false))?
+    assert totals.params.worker == worker && !totals.query.contains(worker)
+    assert totals.query.contains(r#"scriptName = $worker AND isPreview = 0"#)
+    assert totals.query.contains("2026-03-19T18:00:00Z") && totals.query.contains("2026-04-02T18:00:00Z")
+    assert totals.query.contains(">= ${now - 604800},1,0")
+    let trend = std.json.decode<WorkerSQL>(worker_sql(worker, now, ONE_WEEK, true))?
+    assert trend.query.contains("2026-03-26T18:00:00Z") && trend.query.contains("INTERVAL '1' HOUR")
+    assert trend.query.contains("quantileWeighted") && trend.query.contains("sampleInterval")
+}
+
+test "Worker deltas use unrounded current and prior values, including error rates" {
+    let raw = r#"{"data":[
+        {"slot":0,"invocations":20000,"failed":8,"canceled":100,"duration":1100000,"cpu":50400,"wall":2100000,"starts":1,"startup":15000},
+        {"slot":1,"invocations":25000,"failed":5,"canceled":299,"duration":1200123,"cpu":40101,"wall":2400000,"starts":0,"startup":null}
+    ]}"#
+    let keys = read_totals(raw)?
+    assert keys.current[0] == 25000.0 && keys.current[1] == 0.02 && keys.current[2] == 1200.123
+    assert keys.current[3] == 40.101 && keys.current[4] == 2400.0 && keys.current[5] < 0.0
+    assert keys.current[6] == 5.0 && keys.current[7] == 299.0
+    assert comparison(keys.current[0], keys.previous[0]) == "↗ 25.0%"
+    assert comparison(keys.current[1], keys.previous[1]) == "↘ 50.0%"
+    assert comparison(keys.current[2], keys.previous[2]) == "↗ 9.1%"
+    assert comparison(keys.current[5], keys.previous[5]) == "—"
+    assert comparison(1.0, 0.0) == "—" && comparison(0.0, 10.0) == "↘ 100.0%"
+    assert key_display(1, 0.019) == "0.02%" && key_display(1, 0.0) == "0%"
+    assert key_display(2, 1200.123) == "1.20 s" && key_display(3, 320.885) == "321 ms"
+    // Non-HTTP Workers (e.g. Cron) may return null duration; keep the other metrics.
+    let cron = r#"{"data":[{"slot":1,"invocations":50,"failed":0,"canceled":0,"duration":null,"cpu":1200,"wall":3400,"starts":0,"startup":null}]}"#
+    let ck = read_totals(cron)?
+    assert ck.current[0] == 50.0 && ck.current[2] < 0.0 && ck.current[3] == 1.2 && ck.current[4] == 3.4
+    let bad = r#"{"data":[{"slot":1,"invocations":50,"failed":0,"canceled":0,"duration":-5,"cpu":1200,"wall":3400,"starts":0,"startup":null}]}"#
+    let rejected: Option<KeyMetrics> = try read_totals(bad)
+    assert rejected is .None
+    // Empty current period with prior traffic preserves the 100% drop comparison.
+    let prior_only = r#"{"data":[{"slot":0,"invocations":40,"failed":1,"canceled":0,"duration":500,"cpu":200,"wall":800,"starts":0,"startup":null}]}"#
+    let po = read_totals(prior_only)?
+    assert po.current[0] == 0.0 && po.current[1] < 0.0 && comparison(po.current[0], po.previous[0]) == "↘ 100.0%"
+}
+
+test "Worker time series distinguishes an empty interval from a measured zero" {
+    let raw = r#"{"data":[{"slot":3600,"invocations":12,"failed":0,"canceled":0,"duration":1000,"cpu":500,"wall":8000,"starts":0}]}"#
+    let series = read_series(raw, 5400, HALF_HOUR)?
+    assert series.len() == 6 && series[0].len() == 30
+    assert series[0][0] == 12.0 && series[0][1] == 0.0
+    assert series[1][0] == 0.0 && series[1][1] == -1.0
+    assert series[2][0] == 1.0 && series[3][0] == 0.5 && series[4][0] == 8.0 && series[5][0] == -1.0
+    let stale = read_series(raw, 5460, HALF_HOUR) ?? []
+    assert stale.is_empty()
+}
+
+test "Worker fallback requires complete outcomes, and excludes only client disconnects" {
+    let s = Snapshot { worker: "service", stats: Metrics { requests: 1000.0, disconnects: 23.0 } }
+    s.outcomes = [Category { name: "success", requests: 977.0 }, Category { name: "clientDisconnected", requests: 20.0 }]
+    reconcile_outcomes(mut s)
+    assert key_value(s, 1) == -1.0 && !has_worker_outcomes(s)
+    s.outcomes.push(Category { name: "responseStreamDisconnected", requests: 3.0 })
+    reconcile_outcomes(mut s)
+    s.keys.pending = true
+    apply_worker_metrics(mut s, "{}", "bad")
+    assert !s.keys.pending && s.keys.series.is_empty() && s.keys.previous.is_empty()
+    assert key_value(s, 1) == 0.3 && s.stats.errors == 3.0 && s.stats.disconnects == 20.0
+    assert key_value(s, 2) == -1.0 && key_value(s, 5) == -1.0
+}
+
+test "the directory and account totals reconcile stream failures by Worker name" {
+    let raw = r#"{"data":{"viewer":{"accounts":[{
+      "total":[{"sum":{"requests":25,"errors":0,"subrequests":0,"cpuTimeUs":41000,"clientDisconnects":3,"responseBodySize":2100},
+                "quantiles":{"cpuTimeP50":51,"cpuTimeP99":98,"wallTimeP50":101,"wallTimeP99":203}}],
+      "scripts":[{"dimensions":{"scriptName":"one"},"sum":{"requests":10,"errors":0}},
+                 {"dimensions":{"scriptName":"two"},"sum":{"requests":15,"errors":0}}],
+      "usage0":[],"trend":[],"codes":[],"events":[
+        {"dimensions":{"scriptName":"one","eventType":"fetch","status":"success"},"sum":{"requests":9}},
+        {"dimensions":{"scriptName":"one","eventType":"fetch","status":"responseStreamDisconnected"},"sum":{"requests":1}},
+        {"dimensions":{"scriptName":"two","eventType":"fetch","status":"success"},"sum":{"requests":13}},
+        {"dimensions":{"scriptName":"two","eventType":"fetch","status":"clientDisconnected"},"sum":{"requests":2}}]
+    }]}}}"#
+    let q = test_query()
+    assert request(q).contains("eventType status scriptName")
+    let s = parse(q, raw)?
+    assert s.stats.errors == 1.0 && s.stats.disconnects == 2.0
+    assert s.workers[0].name == "two" && s.workers[0].stats.errors == 0.0
+    assert s.workers[1].name == "one" && s.workers[1].stats.errors == 1.0
+}

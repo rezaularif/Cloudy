@@ -34,10 +34,7 @@ priv fn header(a: App) needs { Mac } {
         Mac.shape(128, 21, 39, 19, 6, 9)
         Mac.label(if paid(a) { "Paid" } else { "Free" }, 128, 23, 39, 11, 1, 17, 1)
     }
-    if a.preview {
-        if a.page == .Overview { Mac.segment("Free|Paid", 213, 16, 102, flag(paid(a)), PLAN) }
-        Mac.button("Exit", 324, 16, 52, 26, 3, OPTIONS)
-    } else if a.page == .Connect || a.page == .Confirm {
+    if a.page == .Connect || a.page == .Confirm {
         Mac.button(read_mac(5), 123, 16, 62, 28, 3, TOGGLE_NOTE)
         if !a.profile.account.is_empty() {
             Mac.button("Cancel", 216, 15, 65, 28, 3, BACK)
@@ -178,7 +175,7 @@ priv fn release_note(a: App, w: i32, y: i32) needs { Mac } {
 }
 
 fn show_update(a: App) -> bool {
-    !a.preview && a.update != 0 && ((a.page == .Overview && !opening_worker(a)) ||
+    a.update != 0 && ((a.page == .Overview && !opening_worker(a)) ||
         (a.page == .Connect && a.profile.account.is_empty()))
 }
 
@@ -187,20 +184,38 @@ priv fn update_button(a: App, x: i32, y: i32) needs { Mac } {
     Mac.button(if ready { "Update Now" } else { "Updating…" }, x, y, 100, 28, 6, if ready { RESTART } else { 0 })
 }
 
+priv fn settings_footer(y: i32) needs { Mac } {
+    Mac.shape(0, y, 400, 47, 0, 19)
+    line(y)
+    Mac.link_button("View on GitHub", "github", 15, y + 9, 154, 1, GITHUB)
+    Mac.button("Quit Cloudy   ⌘Q", 260, y + 9, 126, 28, 0, QUIT)
+}
+
+priv fn time_labels(x: i32, w: i32, y: i32, range: i32, size: i32) needs { Mac } {
+    let labels: Vec<str> = match range {
+        0 => ["30m ago", "20m", "10m"]
+        1 => ["1h ago", "45m", "30m", "15m"]
+        3 => ["7d ago", "5d", "3.5d", "2d"]
+        _ => ["24h ago", "18h", "12h", "6h"]
+    }
+    text(labels[0], x, y, 70, size, 0, 13)
+    for i in 1..labels.len() {
+        Mac.label(labels[i], x + w * i.to_i32() / labels.len().to_i32() - 20, y, 40, size, 0, 13, 1)
+    }
+    right("Now", x + w - 40, y, 40, size, 0, 13)
+}
+
 priv fn setup(a: App) needs { Mac } {
     let saved = !a.profile.account.is_empty()
     let shift = if saved { note_space(a, 400) } else { std.num.max<i32>(0, note_space(a, 400) - 76) }
     let submit: i32 = (if !saved { 524 } else if a.account_tab { 535 } else { 431 + flag(a.resizing) * 56 }) + shift + flag(!a.error.is_empty()) * 42
-    Mac.begin(submit + (if saved { 102 } else { 133 }), 0)
+    Mac.begin(submit + (if saved { 102 } else { 101 }), 0)
     if saved {
         settings_heading(a, 400)
         if a.account_tab { account_settings(a, shift) } else { general_settings(a, shift) }
         Mac.button("Cancel", 22, submit, 128, 36, 2, BACK)
         Mac.button(if a.busy { "Checking access…" } else { "Save changes" }, 160, submit, 218, 36, 1, action(a, CONNECT))
-        Mac.shape(0, submit + 55, 400, 47, 0, 19)
-        line(submit + 55)
-        Mac.link_button("View on GitHub", "github", 15, submit + 64, 154, 1, GITHUB)
-        Mac.button("Quit Cloudy   ⌘Q", 260, submit + 64, 126, 28, 0, QUIT)
+        settings_footer(submit + 55)
     } else {
         Mac.art(0, 0, 400, 221 + shift, 3)
         header(a)
@@ -215,13 +230,12 @@ priv fn setup(a: App) needs { Mac } {
         text("Add Billing → Read to show your Workers plan and", 48, 464 + shift, 330, 12, 0, 1)
         text("usage limits. Traffic stats work without it.", 48, 481 + shift, 330, 12, 0, 1)
         Mac.button(if a.busy { "Checking access…" } else { "Connect account" }, 22, submit, 356, 39, 1, action(a, CONNECT))
-        Mac.button("Preview with sample data", 87, submit + 47, 226, 29, 3, action(a, PREVIEW))
-        Mac.shape(0, submit + 88, 400, 45, 0, 19)
-        line(submit + 88)
-        if show_update(a) { update_button(a, 144, submit + 96) }
+        Mac.shape(0, submit + 56, 400, 45, 0, 19)
+        line(submit + 56)
+        if show_update(a) { update_button(a, 144, submit + 64) }
         else {
-            Mac.symbol("lock", "", 67, submit + 96, 14, 1, 0)
-            text("Your token stays in macOS Keychain.", 97, submit + 102, 265, 12, 0, 1)
+            Mac.symbol("lock", "", 67, submit + 64, 14, 1, 0)
+            text("Your token stays in macOS Keychain.", 97, submit + 70, 265, 12, 0, 1)
         }
     }
     if !a.error.is_empty() { warning(a.error, submit - 37) }
@@ -368,18 +382,7 @@ priv fn traffic(a: App, y: i32) needs { Mac } {
         }
         Mac.plot(s.points, 18, y + 113, 364, 79, first_slot(s.now, range), bucket(range))
     }
-    let labels: Vec<str> = match range {
-        0 => ["30m ago", "20m", "10m"]
-        1 => ["1h ago", "45m", "30m", "15m"]
-        3 => ["7d ago", "5d", "3.5d", "2d"]
-        _ => ["24h ago", "18h", "12h", "6h"]
-    }
-    text(labels[0], 22, y + 197, 70, 11, 0, 13)
-    for i in 1..labels.len() {
-        let offset = (356 * i / labels.len()).to_i32()
-        Mac.label(labels[i], 2 + offset, y + 197, 40, 11, 0, 13, 1)
-    }
-    right("Now", 315, y + 197, 63, 11, 0, 13)
+    time_labels(22, 356, y + 197, range, 11)
 }
 
 priv fn phase_color(state: i32) -> i32 { match state { 3 => 3, 4 => 4, 6 | 8 => 1, _ => 2 } }
@@ -516,7 +519,7 @@ priv fn timeline(a: App, now: i64) needs { Mac } {
     let indices = history_indices(a)
     let n = if a.history.error.is_empty() || multiple(a) { indices.len() } else { 0 }
     let start = if a.history_offset < n { a.history_offset } else { 0 }
-    let enabled = a.preview || a.profile.watch
+    let enabled = a.profile.watch
     let access = check_build_access(a)
     let h = if !enabled || n == 0 { 357 } else { 212 + 69 * std.num.min<u64>(5, n - start).to_i32() }
     let err = if access || a.history.error.is_empty() { a.error.clone() } else { a.history.error.clone() }
@@ -526,7 +529,7 @@ priv fn timeline(a: App, now: i64) needs { Mac } {
     header(a)
     Mac.symbol("cloudflareworkers", "Cloudflare Workers", 25, 69, 28, 0, 0)
     text("Worker activity", 68, 58, 307, 22, 1, 0)
-    text(if a.preview { "Sample data" } else { "All Workers" }, 69, 87, 298, 12, 0, 1)
+    text("All Workers", 69, 87, 298, 12, 0, 1)
     line(124)
     let recent = a.snapshot.recent
     if multiple(a) {
@@ -574,8 +577,8 @@ priv fn timeline(a: App, now: i64) needs { Mac } {
     } else if !a.history.error.is_empty() { center("Build checks paused", 245, 14, 0, 1) }
     else { center(if a.history.checked == 0 { "Checking build status…" } else { "No recent changes available" }, 245, 14, 0, 1) }
     if pad > 0 { warning(err, h) }
-    if !a.preview && !combined(a) { Mac.button("Open Cloudflare", 224, h + pad + 2, 156, 31, 3, DASHBOARD) }
-    text(if a.preview { "Sample data" } else { "Read-only access" }, 22, h + pad + 10, 154, 12, 0, 1)
+    if !combined(a) { Mac.button("Open Cloudflare", 224, h + pad + 2, 156, 31, 3, DASHBOARD) }
+    text("Read-only access", 22, h + pad + 10, 154, 12, 0, 1)
     if n > 0 { pager(start, n, 5, h + pad + 51) }
 }
 
@@ -612,7 +615,7 @@ priv fn category_label(name: str) -> str {
 priv fn categories(a: App) needs { Mac } {
     let list = groups(a.snapshot, a.tab)
     if list.is_empty() {
-        center("No activity in this period", 420, 14, 1, 1)
+        center(if a.snapshot.stats.requests > 0.0 { "Breakdown unavailable" } else { "No activity in this period" }, 420, 14, 1, 1)
         return
     }
     let total: f64 = 0.0
@@ -641,16 +644,14 @@ priv fn categories(a: App) needs { Mac } {
     }
 }
 
-priv fn details(a: App) needs { Mac } {
+priv fn account_details(a: App) needs { Mac } {
     let s = a.snapshot
     let m = s.stats
     Mac.symbol("cloudflareworkers", "Cloudflare Workers", 25, 69, 28, 0, 0)
     let loading = loading_activity(a)
-    let name = if opening_worker(a) { a.pending.worker.clone() } else if s.worker.is_empty() { "All Workers" } else { s.worker.clone() }
-    text(name, 68, 58, 310, if name.len() > 23 { 15 } else { 21 }, 1, 0)
+    text("All Workers", 68, 58, 310, 21, 1, 0)
     if multiple(a) {
-        let i = if opening_worker(a) { a.owner } else { s.owner }
-        owner_label(a, i, 69, 89, 140)
+        owner_label(a, s.owner, 69, 89, 140)
         if !loading { right(outcome_summary(s), 210, 88, 168, 12, 0, 1) }
     } else if loading { Mac.shape(69, 92, 113, 10, 5, 8) }
     else {
@@ -693,8 +694,7 @@ priv fn footer(a: App, now: i64, y: i32) needs { Mac } {
     line(top)
     let age = std.num.max<i64>(0, now - a.snapshot.now)
     let access = a.page == .Overview && check_build_access(a)
-    let updated = if a.preview { "Sample data · Offline" }
-        else if a.busy { "Refreshing…" }
+    let updated = if a.busy || a.snapshot.keys.pending { "Refreshing…" }
         else if !a.error.is_empty() { "Last success ${age / 60}m ago" }
         else if access { "Check build access" }
         else if a.page == .Overview && !a.history.error.is_empty() { "Build checks paused" }
@@ -709,7 +709,7 @@ priv fn footer(a: App, now: i64, y: i32) needs { Mac } {
     }
     if a.page == .Overview && !opening_worker(a) {
         Mac.link_button(if access { "Review access" } else { "Activity history" }, "chevron-right", 251, top + 8, 134, 0, action(a, HISTORY))
-    } else if !a.preview {
+    } else {
         Mac.link_button("Cloudflare", "external-link", 279, top + 8, 106, 0, DASHBOARD)
     }
 }
@@ -719,13 +719,13 @@ fn caption(a: App) needs { Mac } {
     let overview = if combined(a) && !s.worker.is_empty() { a.cache } else { a.snapshot }
     let value = if combined(a) { overview.stats.requests } else { s.usage.requests }
     let pct = ratio(value, request_limit(paid(a)))
-    let status = if a.preview { " Demo" } else if a.profile.account.is_empty() { "" }
+    let status = if a.profile.account.is_empty() { "" }
         else if !a.error.is_empty() && s.now == 0 && a.page != .Connect { " !" }
         else if a.profile.display == 0 { "" }
         else if overview.now == 0 { " …" } else if combined(a) { " ${compact(value)}" } else if a.profile.display == 2 && known(a) { " $pct" }
         else if a.profile.display == 3 && paid(a) { if s.has_cpu { " ${cost(s.usage)}" } else { " —" } }
         else { " ${compact(value)}" }
-    let hint = if a.preview { "Cloudy · Sample data" } else if s.now == 0 { "Cloudy · Cloudflare Workers" }
+    let hint = if s.now == 0 { "Cloudy · Cloudflare Workers" }
         else if combined(a) { "Cloudy · ${grouped(value)} requests in ${range_words(overview.range)} · ${overview.included} of ${a.profile.accounts.len()} accounts" }
         else if !known(a) { "Cloudy · ${grouped(value)} requests today · Plan unavailable" }
         else { "Cloudy · ${grouped(value)} requests used · $pct of plan (estimated)\n${remaining_hint(value, paid(a))}" }
@@ -738,6 +738,10 @@ fn caption(a: App) needs { Mac } {
 }
 
 fn render(a: App, now: i64) needs { Mac } {
+    if a.metric_changed && a.page == .Details && !a.snapshot.keys.series.is_empty() {
+        let k = a.metric.to_i32()
+        if Mac.switch_metric(k, METRIC + k, a.snapshot.keys.series[a.metric]) == 1 { return }
+    }
     caption(a)
     let editing = a.page == .Connect || a.page == .Confirm
     Mac.window_size(if editing { a.draft.window_percent } else { a.profile.window_percent })
@@ -746,7 +750,9 @@ fn render(a: App, now: i64) needs { Mac } {
     let w = if narrow { 4 * percent } else { 400 }
     let offset = if a.page == .Overview && !opening_worker(a) { note_space(a, 400) } else { 0 }
     let s = a.snapshot
-    if a.page == .Picker { Mac.compact(w); account_directory(a, true, w) }
+    if (a.page == .Details && !s.worker.is_empty()) || opening_worker(a) {
+        worker_detail(a, now, if percent < 100 { percent * 4 } else { 400 })
+    } else if a.page == .Picker { Mac.compact(w); account_directory(a, true, w) }
     else if a.page == .Connect && a.editing { connection_form(a) }
     else if a.page == .Connect && a.account_tab && multiple(a) { Mac.compact(w); account_directory(a, false, w) }
     else if a.page == .Connect { setup(a) }
@@ -768,23 +774,23 @@ fn render(a: App, now: i64) needs { Mac } {
             line(237 + offset)
             update_button(a, 22, 245 + offset)
         }
-    } else if narrow && a.page == .All && !opening_worker(a) { Mac.compact(w); compact_workers(a, w) }
-    else if narrow && a.page == .Overview && !opening_worker(a) && combined(a) {
+    } else if narrow && a.page == .All { Mac.compact(w); compact_workers(a, w) }
+    else if narrow && a.page == .Overview && combined(a) {
         Mac.compact(w)
         compact_dashboard(a, w)
     }
-    else if a.page == .All && !opening_worker(a) { all_workers(a, now) }
+    else if a.page == .All { all_workers(a, now) }
     else {
         let y: i32 = offset + (if combined(a) { 151 + flag(incomplete(a)) * 40 } else if paid(a) { 256 } else { 207 })
         let space = Mac.available() - y - 318 - flag(!a.error.is_empty()) * 41
         let capacity = std.num.clamp<i32>(space / 51, 1, if paid(a) { 3 } else { 4 })
         let count = std.num.min<u64>(s.workers.len(), capacity.to_u64())
-        let detail = a.page == .Details || opening_worker(a)
+        let detail = a.page == .Details
         let bottom: i32 = if detail { 713 } else { y + 224 + 50 + 51 * std.num.max(1, count.to_i32()) }
         Mac.begin(bottom + 44 + flag(!a.error.is_empty()) * 41, if detail { 2 } else { 1 })
         Mac.art(0, 0, 400, if detail { 123 } else { y }, 3)
         header(a)
-        if detail { details(a) }
+        if detail { account_details(a) }
         else {
             release_note(a, 400, 60)
             allowance(a, now, offset)
@@ -865,12 +871,7 @@ priv fn account_directory(a: App, picker: bool, w: i32) needs { Mac } {
         let summary = if !a.search.is_empty() { "${rows.len()} matches" } else { "${directory_count(a)} Workers" }
         text(summary, inset, bottom + 17, w - 100, 12, 0, 1)
         Mac.button("Done", w - inset - 49, bottom + 11, 55, 28, 3, CONNECT)
-        if !compact {
-            Mac.shape(0, bottom + 54, 400, 47, 0, 19)
-            line(bottom + 54)
-            Mac.link_button("View on GitHub", "github", 15, bottom + 63, 154, 1, GITHUB)
-            Mac.button("Quit Cloudy   ⌘Q", 260, bottom + 63, 126, 28, 0, QUIT)
-        }
+        if !compact { settings_footer(bottom + 54) }
     }
     Mac.search_hint(if picker { "Search accounts" } else { "Search accounts or ID" })
     if rows.is_empty() { Mac.label("No matching accounts", inset, top + 34, w - inset * 2, 13, 1, 1, 1) }
@@ -1017,4 +1018,188 @@ priv fn compact_dashboard(a: App, w: i32) needs { Mac } {
     if show_update(a) { update_button(a, 14, bottom + 7) }
     else { text(if a.busy { "Refreshing…" } else { "${s.included} updated" }, 14, bottom + 14, w - 131, 12, 0, 1) }
     Mac.link_button("History", "chevron-right", w - 112, bottom + 7, 105, 0, action(a, HISTORY))
+}
+
+priv fn metric_tile(a: App, index: u64, x: i32, y: i32, w: i32, screen: i32, active: u64) needs { Mac } {
+    let s = a.snapshot
+    let tiny = screen == 240
+    let first = index % 3 == 0
+    let pad: i32 = if first { 0 } else if tiny { 6 } else if screen == 320 { 9 } else { 13 }
+    let left = x + pad
+    let width = w - pad
+    let selected = index == active
+    // Keep the label fixed when switching metrics. The marker fits inside the gutter.
+    let inset: i32 = if !first { 0 } else if tiny { 7 } else { 11 }
+    if !first { Mac.shape(x, y, 1, 57, 0, 8) }
+    let label = key_name(index, screen < 400)
+    if index == ERROR_RATE && !tiny { label.push(" ⓘ") }
+    text(label, left, y, width, if tiny { 10 } else if screen == 320 { 11 } else { 12 }, 0, 1)
+    if loading_activity(a) {
+        Mac.shape(left, y + 20, width - 13, 15, 5, 7)
+        Mac.shape(left, y + 43, 38, 10, 4, 7)
+        return
+    }
+    let current = key_value(s, index)
+    let value = key_display(index, current)
+    let prior = if s.keys.previous.is_empty() { -1.0 } else { s.keys.previous[index] }
+    let change = comparison(current, prior)
+    let tint = if index == INVOCATIONS || prior <= 0.0 || current < 0.0 || current == prior { 1 } else if current < prior { 3 } else { 4 }
+    let size: i32 = if tiny { if value.len() > 7 { 12 } else { 14 } } else if screen == 320 { 16 } else { 18 }
+    text(value, left, y + 16, width, size, 1, 0)
+    text(change, left, y + 41, width, if tiny { 10 } else { 11 }, 1, tint)
+    let help = key_name(index, false)
+    if index == ERROR_RATE && current >= 0.0 {
+        help = "${grouped(s.stats.errors)} of ${grouped(s.stats.requests)} invocations failed."
+        if has_worker_outcomes(s) { help.push("\nExcludes ${grouped(s.stats.disconnects)} client disconnects.") }
+        help.push("\nResponse stream failures count as errors.")
+    } else if index == INVOCATIONS { help = "${grouped(current)} invocations" }
+    else if current >= 0.0 { help.push(" · ${fixed(current, 3)} ms") }
+    if prior > 0.0 && current >= 0.0 { help.push("\n$change vs. previous ${range_words(s.range)} · ${key_display(index, prior)}") }
+    else if current < 0.0 { help.push("\nNo measurement available for this period.") }
+    else { help.push("\nNo previous comparison available.") }
+    let enabled = current >= 0.0 && (index == 0 || !s.keys.series.is_empty())
+    Mac.metric_button("${key_name(index, false)} $value", help, x - inset, y - 3, w + inset, if enabled { METRIC + index.to_i32() } else { 0 }, flag(selected), pad + inset)
+}
+
+priv fn worker_plot(a: App, x: i32, w: i32, y: i32, key: u64) needs { Mac } {
+    let s = a.snapshot
+    let range = displayed_range(a)
+    if loading_activity(a) {
+        Mac.shape(x, y, w, 63, 7, 7)
+    } else {
+        if s.keys.series.is_empty() { Mac.plot(s.points, x - 4, y, w + 8, 67, first_slot(s.now, range), bucket(range)) }
+        else { Mac.plot(s.keys.series[key], x - 4, y, w + 8, 67, first_slot(s.now, range), bucket(range)) }
+        Mac.plot_metric(key.to_i32())
+    }
+    time_labels(x, w, y + 72, range, if w < 250 { 10 } else { 11 })
+}
+
+priv fn metric_rows(a: App, x: i32, width: i32, top: i32) needs { Mac } {
+    let s = a.snapshot
+    let m = s.stats
+    let tiny = width < 250
+    let labels: Vec<str> = ["Failed invocations", "Client disconnects", "Subrequests", "Response data", "Total CPU time",
+        if tiny { "CPU P50 / P99" } else { "CPU time P50 / P99" }, if tiny { "Wall P50 / P99" } else { "Wall time P50 / P99" }, "HTTP 4xx", "HTTP 5xx"]
+    let icons: Vec<str> = ["chart-activity", "link", "cloud-nodes", "layers", "microchip", "bolt", "timer", "cloud-nodes", "cloud-nodes"]
+    let latency = if m.requests > 0.0 { m.p99 } else { -1.0 }
+    let wall = if !s.detailed || m.requests <= 0.0 { -1.0 } else { m.wall99 }
+    let values: Vec<str> = [
+        if has_worker_outcomes(s) { "${grouped(m.errors)} · ${percent(m.errors, m.requests)}" } else { "Unavailable" },
+        if has_worker_outcomes(s) { "${grouped(m.disconnects)} · ${percent(m.disconnects, m.requests)}" } else { "Unavailable" },
+        grouped(m.subrequests), if s.detailed { "${fixed(m.bytes / 1000000.0, 2)} MB" } else { "Unavailable" },
+        if s.has_cpu { "${quantity(m.cpu)} ms" } else { "Unavailable" },
+        "${key_display(3, if m.requests > 0.0 { m.p50 } else { -1.0 })} / ${key_display(3, latency)}",
+        if s.detailed { "${key_display(4, if m.requests > 0.0 { m.wall50 } else { -1.0 })} / ${key_display(4, wall)}" } else { "Unavailable" },
+        response_summary(s, "HTTP 4"), response_summary(s, "HTTP 5")]
+    let gutter: i32 = if tiny { 0 } else { 23 }
+    let side = width / 2
+    for i in 0..labels.len() {
+        let y = top + i.to_i32() * 27 + flag(i >= 4) * 10 + flag(i >= 7) * 10
+        if i == 4 || i == 7 { Mac.shape(x, y - 12, width, 1, 0, 8) }
+        if !tiny { Mac.symbol(icons[i], "", x - 6, y - 6, 15, 13, 0) }
+        text(labels[i], x + gutter, y, side - gutter, if tiny { 10 } else { 12 }, 0, 1)
+        if loading_activity(a) { Mac.shape(x + width - 71, y + 2, 71, 11, 4, 7) }
+        else { right(values[i], x + side, y, width - side, if tiny { 10 } else { 12 }, 1, 0) }
+    }
+}
+
+priv fn worker_categories(a: App, x: i32, width: i32, top: i32) needs { Mac } {
+    let list = groups(a.snapshot, a.tab)
+    let tiny = width < 250
+    let font: i32 = if tiny { 10 } else { 12 }
+    if loading_activity(a) {
+        for i in 0..5 { Mac.shape(x, top + i.to_i32() * 38, width, 16, 5, 7) }
+        return
+    }
+    if list.is_empty() {
+        Mac.label(if a.snapshot.stats.requests > 0.0 { "Breakdown unavailable" } else { "No activity in this period" }, x, top + 60, width, 13, 1, 1, 1)
+        return
+    }
+    let total: f64 = 0.0
+    for c in list { total += c.requests }
+    let end = std.num.min(a.group_offset + 6, list.len())
+    let col: i32 = if tiny { 50 } else { 74 }
+    let edge = x + width
+    text(match a.tab { 1 => "Trigger", 2 => "Outcome", _ => "Response" }, x, top, width - col * 2, font, 0, 1)
+    right("Count", edge - col * 2, top, col, font, 0, 1)
+    right("Share", edge - col, top, col, font, 0, 1)
+    for i in a.group_offset..end {
+        let c = list[i]
+        let y = top + 30 + (i - a.group_offset).to_i32() * 34
+        let color: i32 = if a.tab != 2 { 2 } else if c.name == "success" { 3 } else if c.name == "clientDisconnected" { 13 } else { 10 }
+        Mac.shape(x, y - 9, width, 1, 0, 8)
+        Mac.shape(x, y + 5, 6, 6, 3, color)
+        let title = if c.name == "responseStreamDisconnected" { "Stream disconnected" } else { category_label(c.name) }
+        text(title, x + 11, y, width - col * 2 - 11, font, 0, 0)
+        right(grouped(c.requests), edge - col * 2, y, col, font, 1, 0)
+        right(percent(c.requests, total), edge - col, y, col, font, 1, 0)
+    }
+    if list.len() > 6 {
+        text("${a.group_offset + 1}–$end of ${list.len()}", x, top + 229, width - 78, font, 0, 1)
+        if a.group_offset > 0 { Mac.symbol("arrow-left", "Previous results", edge - 62, top + 222, 12, 1, PREV_GROUP) }
+        if end < list.len() { Mac.symbol("chevron-right", "Next results", edge - 28, top + 222, 12, 1, NEXT_GROUP) }
+    } else if a.tab == 2 && list.len() <= 4 {
+        let y = top + 27 + list.len().to_i32() * 34
+        Mac.shape(x, y, width, 84, 10, 19)
+        text("What counts as an error?", x + 11, y + 10, width - 22, font, 1, 0)
+        text("Client disconnects are excluded.", x + 11, y + 32, width - 22, font, 0, 1)
+        text(if tiny { "Stream failures count as errors." } else { "Response stream failures count as errors." }, x + 11, y + 50, width - 22, font, 0, 1)
+    }
+}
+
+priv fn worker_detail(a: App, now: i64, w: i32) needs { Mac } {
+    let s = a.snapshot
+    let tiny = w == 240
+    let small = w < 400
+    let x: i32 = if small { 14 } else { 22 }
+    let width = w - 2 * x
+    let y: i32 = if tiny { 99 } else { 121 }
+    let top = y + 310
+    let bottom = top + 323
+    let pad = flag(!a.error.is_empty()) * 41
+    Mac.compact(w)
+    Mac.begin(bottom + 44 + pad, 2)
+    Mac.art(0, 0, w, y, 3)
+    if !small { header(a) }
+    else {
+        Mac.link_button(if a.from_list { "All Workers" } else { "Dashboard" }, "arrow-left", 6, 9, 109, 1, BACK)
+        Mac.symbol("refresh", "Refresh analytics and build status", w - 72, 9, 16, 0, REFRESH)
+        Mac.symbol("gear", "Settings", w - 39, 9, 16, 0, OPTIONS)
+    }
+    let name = if opening_worker(a) { a.pending.worker.clone() } else { s.worker.clone() }
+    let tx = if tiny { 48 } else { x + 46 }
+    Mac.symbol("cloudflareworkers", "Cloudflare Workers", x + 1, y - 60, if tiny { 23 } else { 28 }, 0, 0)
+    text(name, tx, y - 66, w - tx - x, if tiny { 16 } else if name.len() > 23 { 15 } else { 21 }, 1, 0)
+    let owner = if opening_worker(a) { a.owner } else { s.owner }
+    let many = multiple(a)
+    Mac.shape(tx, y - 30, 6, 6, 3, if many { owner_color(owner) } else { 3 })
+    let description = if many { "${owner_name(a, owner)} · Production" }
+        else if tiny { "Production · All versions" } else { "Production · All deployed versions" }
+    text(description, tx + 12, y - 35, w - tx - x - 12, if tiny { 10 } else { 12 }, 0, 1)
+    Mac.shape(x, y, width, 1, 0, 8)
+    text("Activity", x, y + 19, 72, if tiny { 13 } else { 15 }, 1, 0)
+    let selector = if tiny { 134 } else { 162 }
+    Mac.segment("30m|1h|24h|7d", w - x - selector, y + 14, selector, displayed_range(a), RANGE)
+    let col: i32 = if tiny { 70 } else if small { 92 } else { 109 }
+    let active = if !s.keys.series.is_empty() && key_value(s, a.metric) >= 0.0 { a.metric } else { 0 }
+    for i in 0..6 {
+        let pos = (i % 3).to_i32()
+        metric_tile(a, i, x + pos * col, y + 57 + (i / 3).to_i32() * 77, if pos == 2 { width - 2 * col } else { col }, w, active)
+    }
+    Mac.shape(x, y + 124, width, 1, 0, 8)
+    worker_plot(a, x, width, y + 208, active)
+    Mac.shape(x, top, width, 1, 0, 8)
+    if s.detailed {
+        Mac.segment("Metrics|Triggers|Outcomes|HTTP", x, top + 13, width, a.tab, TAB)
+    } else { text("Basic analytics", x, top + 19, width, 13, 1, 1) }
+    if a.tab > 0 && s.detailed { worker_categories(a, x, width, top + 51) }
+    else { metric_rows(a, x, width, top + 54) }
+    if !small { footer(a, now, bottom) }
+    else {
+        if pad > 0 { Mac.label(a.error, x, bottom + 6, width, 11, 1, 4, 0) }
+        Mac.shape(0, bottom + pad, w, 44, 0, 19)
+        let state = if a.busy || s.keys.pending { "Refreshing…" } else if pad > 0 { "Last update failed" } else { if now - s.now < 60 { "Just now" } else { "${(now - s.now) / 60}m ago" } }
+        text(state, x, bottom + pad + 14, width - 100, 11, 0, 1)
+        Mac.link_button("Cloudflare", "external-link", w - x - 100, bottom + pad + 8, 100, 0, DASHBOARD)
+    }
 }

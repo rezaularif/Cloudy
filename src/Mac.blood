@@ -11,7 +11,7 @@ extern service Mac {
     fn note_shown() = "cloudy_note_shown";
     fn available() -> i32 = "cloudy_available";
     fn link_button(title: [u8], icon: [u8], x: i32, y: i32, w: i32, leading: i32, action: i32) = "cloudy_link_button";
-    fn start() -> i32 = "cloudy_start";
+    fn start() = "cloudy_start";
     fn update_status() -> i32 = "cloudy_update_status";
     fn restart() = "cloudy_restart";
     fn visible() -> i32 = "cloudy_visible";
@@ -44,6 +44,10 @@ extern service Mac {
     fn detect(account: [u8], use_field: i32) = "cloudy_detect";
     fn settings_tabs(active: i32, action: i32) = "cloudy_settings_tabs";
     fn toggle(y: i32, active: i32, action: i32) = "cloudy_toggle";
+    fn worker_queries(account: [u8], totals: [u8], trend: [u8]) = "cloudy_worker_queries";
+    fn metric_button(title: [u8], help: [u8], x: i32, y: i32, w: i32, action: i32, selected: i32, gutter: i32) = "cloudy_metric_button";
+    fn plot_metric(kind: i32) = "cloudy_plot_metric";
+    fn switch_metric(kind: i32, code: i32, data: [f64]) -> i32 = "cloudy_switch_metric";
     fn send(data: [u8], use_field: i32) = "cloudy_send";
     fn cancel() = "cloudy_cancel";
     fn status() -> i32 = "cloudy_status";
@@ -56,7 +60,6 @@ extern service Mac {
     fn watch(account: [u8], enabled: i32, auto_refresh: i32) = "cloudy_watch";
     fn poll() = "cloudy_poll";
     fn search(query: [u8], y: i32) = "cloudy_search";
-    fn capture(name: [u8]) = "cloudy_capture";
 }
 
 const TICK: i32 = -1
@@ -67,7 +70,6 @@ const REFRESH: i32 = 2
 const OPTIONS: i32 = 3
 const BACK: i32 = 4
 const CONNECT: i32 = 5
-const PREVIEW: i32 = 6
 const DISCONNECT: i32 = 7
 const CONFIRM: i32 = 8
 const TOKENS: i32 = 9
@@ -89,7 +91,6 @@ const ORDER: i32 = 82
 const APPEARANCE: i32 = 85
 const STARTUP: i32 = 88
 const TAB: i32 = 70
-const PLAN: i32 = 20
 const RANGE: i32 = 30
 const INTERVAL: i32 = 40
 const DISPLAY: i32 = 50
@@ -108,6 +109,8 @@ const PIN: i32 = 113
 const ALL_ACCOUNTS: i32 = 114
 const CANCEL_EDIT: i32 = 115
 const TOGGLE_NOTE: i32 = 116
+const METRICS_READY: i32 = -7
+const METRIC: i32 = 120
 const SELECT_ACCOUNT: i32 = 200
 
 fn read_mac(which: i32) -> str needs { Mac } {

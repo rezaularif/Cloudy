@@ -26,6 +26,7 @@ if [ "$identity" != "-" ]; then timestamp=--timestamp; fi
 stage=$(mktemp -d build/pack.XXXXXX)
 trap 'rm -rf "$stage"' EXIT
 app="$stage/Cloudy.app"
+rm -rf build/Cloudy.iconset
 mkdir -p build/Cloudy.iconset "$app/Contents/MacOS" "$app/Contents/Resources"
 cp macos/Info.plist "$app/Contents/Info.plist"
 info="$app/Contents/Info.plist"
@@ -48,14 +49,14 @@ cp build/Assets/Badge.png build/Assets/Hero.png "$app/Contents/Resources/"
 mkdir -p "$stage/source/build"
 cp -R src macos package.blood "$stage/source/"
 cp -R build/SparkleHeaders "$stage/source/build/"
-(cd "$stage/source" && blood build --release -o Cloudy)
+(cd "$stage/source" && blood build --release --opt=z --lto=thin -o Cloudy)
 mv "$stage/source/Cloudy" build/Cloudy
-build/Cloudy --capture
-build/Cloudy --capture --dark
+xcrun clang -fobjc-arc -Wall -Wextra -Werror tools/AppIcon.m -framework AppKit -o "$stage/app-icon"
+"$stage/app-icon"
 iconutil -c icns build/Cloudy.iconset -o "$app/Contents/Resources/Cloudy.icns"
 if command -v rimage >/dev/null; then
     mkdir -p "$stage/icons"
-    rimage oxipng --quiet --effort 5 --quantization 86 --dithering 1 -x \
+    rimage oxipng --quiet --effort 6 --quantization 80 --dithering 1 -x \
         -d "$stage/icons" build/Cloudy.iconset/*.png
     python3 tools/package_resources.py "$app/Contents/Resources" "$stage/icons"
 else
@@ -68,10 +69,16 @@ if [ -n "$repo" ]; then
     fw="$app/Contents/Frameworks/Sparkle.framework"
     mkdir -p "$app/Contents/Frameworks"
     ditto --arch arm64 --noextattr --noqtn "$sdk/Sparkle.framework" "$fw"
-    # Cloudy is outside the App Sandbox. Sparkle runs these tasks in process.
+    # Cloudy is outside the App Sandbox and uses a headless SPUUserDriver.
     for part in Headers PrivateHeaders Modules XPCServices; do
         rm -f "$fw/$part"
         rm -rf "$fw/Versions/B/$part"
+    done
+    rm -f "$fw/Versions/B/Resources/SUUpdateAlert.nib" \
+          "$fw/Versions/B/Resources/SUUpdatePermissionPrompt.nib" \
+          "$fw/Versions/B/Resources/ReleaseNotesColorStyle.css"
+    for lproj in "$fw"/Versions/B/Resources/*.lproj; do
+        case "$(basename "$lproj")" in Base.lproj) ;; *) rm -rf "$lproj" ;; esac
     done
     cp "$sdk/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
     for part in "$fw/Versions/B/Autoupdate" "$fw/Versions/B/Updater.app" "$fw"; do

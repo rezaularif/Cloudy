@@ -1,6 +1,6 @@
 namespace cloudy
 
-fn benchmark(mut a: App) needs { Mac, std.sys.Host } {
+fn exercise(mut a: App) needs { Mac, std.sys.Host } {
     let now: i64 = 1798460400
     let range = a.snapshot.range
     let q = Query { profile: Profile {}, now, worker: "", range }
@@ -11,7 +11,6 @@ fn benchmark(mut a: App) needs { Mac, std.sys.Host } {
     }
     body.push("]}]}}}")
     a.page = .Overview
-    a.preview = true
     a.snapshot = sample(range, "", now, false)
     render(a, now)
     let begin = std.time.wall_ns()
@@ -24,7 +23,6 @@ fn benchmark(mut a: App) needs { Mac, std.sys.Host } {
     for _ in 0..100 { render(a, now) }
     let end = std.time.wall_ns()
     // Repeat a range switch with the network disabled by capture mode.
-    a.preview = false
     a.busy = true
     a.pending.range = ONE_HOUR
     render(a, now)

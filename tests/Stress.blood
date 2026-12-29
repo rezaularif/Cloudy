@@ -5,7 +5,7 @@ priv fn expect(ok: bool, label: str) needs { Mac } {
 }
 
 priv fn drain(mut a: App, now: i64) needs { Mac } {
-    while a.busy {
+    while a.busy || a.snapshot.keys.pending {
         Mac.fixture(13)
         let event = Mac.event()
         handle(mut a, event, now)
@@ -19,7 +19,7 @@ priv fn picture(a: App, now: i64, name: str) needs { Mac } {
     Mac.fixture(2)
 }
 
-fn stress(mut a: App) needs { Mac, std.sys.Host } {
+fn exercise(mut a: App) needs { Mac, std.sys.Host } {
     let now: i64 = 1798460400
     Mac.fixture(0)
     a.profile = saved_profile(read_mac(0))
@@ -37,6 +37,39 @@ fn stress(mut a: App) needs { Mac, std.sys.Host } {
     expect(!a.busy && a.page == .Overview, "select current scope")
     expect(a.snapshot.included == 34 && a.snapshot.workers.len() == 684, "34 accounts / 684 Workers")
     expect(a.accounts[2].level == 1 && a.accounts[0].level == 0, "per-account fallback")
+    if Mac.live() == 2 {
+        a.page = .Details
+        a.snapshot = sample(ONE_WEEK, "api-gateway", now, false)
+        for cycle in 0..3 {
+            for step in 0..5 {
+                let scale = 60 + step.to_i32() * 20
+                a.profile.window_percent = scale
+                render(a, now)
+                Mac.fixture(24)
+                for j in 0..12 {
+                    let target = (j + 1) % 6
+                    Mac.fixture(30 + target.to_i32())
+                    let code = Mac.event()
+                    expect(code == METRIC + target.to_i32(), "metric button action")
+                    let start = std.time.wall_ns()
+                    handle(mut a, code, now)
+                    render(a, now)
+                    Mac.fixture(24)
+                    let us = (std.time.wall_ns() - start) / 1000
+                    expect(a.metric == target && a.snapshot.range == ONE_WEEK, "selected chart and range")
+                    std.sys.Stdio.eprintln("switch,$scale,$us")
+                    Mac.fixture(25)
+                }
+                Mac.fixture(6)
+                if cycle < 2 || step < 4 { Mac.fixture(26) }
+            }
+        }
+        Mac.fixture(12)
+        Mac.fixture(26)
+        Mac.fixture(6)
+        Mac.fixture(5)
+        return
+    }
     if Mac.live() == 1 {
         for step in 0..5 {
             let percent = 60 + step.to_i32() * 20
@@ -177,7 +210,24 @@ fn stress(mut a: App) needs { Mac, std.sys.Host } {
     handle(mut a, WORKER, now)
     drain(mut a, now)
     expect(a.page == .Details && a.snapshot.owner == 1 && a.snapshot.worker == "api-gateway", "correct Worker owner")
+    expect(a.snapshot.keys.series.len() == 6 && a.snapshot.keys.current[0] == 420000.0, "SQL route and time series")
     picture(a, now, "MultiDetail")
+    for i in 0..6 {
+        handle(mut a, METRIC + i.to_i32(), now)
+        expect(a.metric == i && a.snapshot.range == ONE_DAY && !a.busy, "switch chart locally")
+    }
+    handle(mut a, RANGE + HALF_HOUR, now)
+    handle(mut a, RANGE + ONE_DAY, now)
+    expect(!a.busy && a.snapshot.range == ONE_DAY && a.metric == 5, "cancel in-flight range and keep selection")
+    Mac.fixture(23)
+    handle(mut a, REFRESH, now)
+    drain(mut a, now)
+    expect(a.snapshot.keys.current.is_empty() && key_value(a.snapshot, 1) < 0.0 && key_value(a.snapshot, 2) < 0.0, "no made-up rate or timing after denial")
+    expect(key_value(a.snapshot, 0) == 420000.0 && a.error.is_empty(), "GraphQL survives SQL denial")
+    Mac.fixture(15)
+    handle(mut a, REFRESH, now)
+    drain(mut a, now)
+    expect(a.snapshot.keys.series.len() == 6 && a.snapshot.keys.previous.len() == 8, "recover SQL after denial")
     handle(mut a, BACK, now)
     expect(a.page == .All && a.snapshot.included == 34 && worker_indices(a).len() == 24, "restore search and combined snapshot")
     handle(mut a, PICKER, now)

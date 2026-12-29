@@ -1,14 +1,18 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-bin="${1:-build/Cloudy.app/Contents/MacOS/Cloudy}"
-tag="${2:-current}"
+export PATH="$HOME/.blood/bin:$PATH" MACOSX_DEPLOYMENT_TARGET=15.0
+tag="${1:-current}"
 case "$tag" in ""|*[!a-zA-Z0-9_-]*) exit 2;; esac
 mkdir -p build/profiling
+out=$(mktemp -d build/profiling/measure.XXXXXX)
+trap 'rm -rf "$out"' EXIT
+sh tests/prepare.sh "$out" Measure
+(cd "$out" && blood build --release -o measure)
 xcrun clang -fobjc-arc tests/WindowProbe.m -framework AppKit -framework ApplicationServices -o build/profiling/window-probe
-"$bin" --preview >"build/profiling/$tag.log" 2>&1 &
+"$out/measure" >"build/profiling/$tag.log" 2>&1 &
 pid=$!
-trap 'kill -TERM "$pid" 2>/dev/null || true' EXIT
+trap 'kill -TERM "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; rm -rf "$out"' EXIT
 sleep 2
 build/profiling/window-probe "$pid"
 sleep 6
@@ -23,7 +27,7 @@ build/profiling/window-probe "$pid" --visible
 ps -p "$pid" -o pid,rss,time,etime
 vmmap -summary "$pid" | grep 'Physical footprint'
 if [ "${NAVIGATE:-0}" = 1 ]; then
-    for button in 'All metrics' Dashboard 'Activity history' Dashboard Paid; do
+    for button in 'All metrics' Dashboard 'Activity history' Dashboard 'View all 5'; do
         build/profiling/window-probe "$pid"
         echo "$button"
         build/profiling/window-probe "$pid" "$button"

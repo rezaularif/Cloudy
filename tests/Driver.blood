@@ -1,0 +1,11 @@
+namespace cloudy
+
+// This entry point runs in a staged test package. It never runs the live app,
+// loads the user's profile, starts the updater, or schedules live monitoring.
+pub fn main() {
+    provide { Mac, std.sys.Host } {
+        Mac.start()
+        let a = App {}
+        exercise(mut a)
+    }
+}

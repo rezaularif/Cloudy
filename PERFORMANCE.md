@@ -1,6 +1,22 @@
 # Cloudy performance and interaction review
 
-Tested on an Apple M4 Pro with macOS 27.4, using arm64 release builds of Blood 0.0.25. The bundled offline preview provides a repeatable workload. No real token, network latency, or Cloudflare response time is included in these measurements.
+Tested on an Apple M4 Pro with macOS 27.4, using arm64 release builds of Blood 0.0.25. The scripts in `tests/` build temporary executables with offline data for repeatable measurements. The production build runs independently of these scripts and fixtures. The timings below exclude live Cloudflare requests.
+
+## 0.0.9 Worker metrics and performance
+
+The native Worker test ran 180 selections across five window sizes, with 36 per size, 2,160 hover updates and 15 panel openings. It used a seven-day series in a release-mode test binary. Each measurement starts when the app handles the selection and ends after AppKit displays pending changes and flushes the Core Animation transaction. It excludes the animation duration, input delivery and network time.
+
+| Window size | Chart update (bitmap), median | Chart update (GPU layer), median | Chart update (GPU layer), p95 |
+| --- | ---: | ---: | ---: |
+| 60% | 7.24 ms | 1.09 ms | 2.45 ms |
+| 80% | 6.32 ms | 1.57 ms | 2.25 ms |
+| 100% | 7.77 ms | 1.47 ms | 2.52 ms |
+| 120% | 8.93 ms | 1.37 ms | 2.38 ms |
+| 140% | 9.18 ms | 1.42 ms | 2.51 ms |
+
+The Worker chart now renders with a `CAShapeLayer` line and masked `CAGradientLayer` fill instead of repainting a software bitmap on each metric switch, and `CloudCanvas` renders into an `IOSurface` backing. At 140% the Worker panel footprint settled at 34.0 MiB (down from 77.5 MiB) and dropped to 33.5 MiB on dismissal. In `tests/stress.sh --windows` across all five sizes, the 140% dashboard/Worker list measured 36.1 / 36.7 MiB (down from 77.7 / 87.0 MiB), the virtualized 34-account picker and Settings measured 35.5 / 35.3 MiB, and returning to 100% settled at 32.9 MiB. In `tests/measure.sh`, the isolated dashboard settled at 25.8 MB (26.1 MB peak, 0% idle CPU). In `tests/profile.sh`, dashboard layout averaged 358 µs, pending range-change layout 151 µs, and parsing 128 Workers 56 µs.
+
+The 34-account stress run made 2,074 in-process requests per appearance. It checked account routing, comparison and chart loading, range cancellation, denial of SQL access and recovery. Account picker layout averaged 528 µs (down from 3,770 µs), and sorting by error rate across 34,000 Workers averaged 0.978 ms.
 
 ## 0.0.8 multiple accounts
 
@@ -102,13 +118,15 @@ The 1.2.0 suite includes 20 Blood tests and native checks for an unavailable fee
 
 ```sh
 ./test.sh
+tests/screens.sh
 ./build.sh
 tests/profile.sh . current
 tests/stress.sh
 tests/stress.sh --dark
 tests/stress.sh --windows
-tests/measure.sh build/Cloudy.app/Contents/MacOS/Cloudy current
-NAVIGATE=1 tests/measure.sh build/Cloudy.app/Contents/MacOS/Cloudy navigation
+tests/stress.sh --worker-windows
+tests/measure.sh current
+NAVIGATE=1 tests/measure.sh navigation
 ```
 
-Leave the preview visible until the script exits. The navigation test uses macOS Accessibility permission to press controls only in its own preview process. The measurement script checks that the preview window is on screen before sampling. The traces are written under `build/profiling/`. Use a saved source tree as the first argument to `tests/profile.sh` to compare a previous version.
+Leave the test window visible until the script exits. The navigation test uses macOS Accessibility permission to press controls only in its own process. The script checks that the window is on screen before sampling and writes traces under `build/profiling/`. To compare revisions, pass a compatible saved source tree as the first argument to `tests/profile.sh`.

@@ -96,7 +96,7 @@ static BOOL validReleaseURL(NSString *feed, NSURL *url) {
 
 static void startUpdates(void) {
     NSBundle *app=NSBundle.mainBundle;
-    if (mode || updates || ![app objectForInfoDictionaryKey:@"SUFeedURL"]) return;
+    if (capturing || updates || ![app objectForInfoDictionaryKey:@"SUFeedURL"]) return;
     NSString *path=[app.privateFrameworksPath stringByAppendingPathComponent:@"Sparkle.framework"];
     if (!path || ![[NSBundle bundleWithPath:path] loadAndReturnError:nil]) return;
     CloudUpdates *driver=[CloudUpdates new];
@@ -132,9 +132,9 @@ static NSInteger currentBuild(void) {
     return [[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] integerValue];
 }
 int cloudy_upgraded(void) { @autoreleasepool {
-    if(mode || ![[NSBundle.mainBundle objectForInfoDictionaryKey:@"CloudyReleaseNote"] length])return 0;
+    if(capturing || ![[NSBundle.mainBundle objectForInfoDictionaryKey:@"CloudyReleaseNote"] length])return 0;
     return pendingReleaseNote(NSUserDefaults.standardUserDefaults,currentBuild());
 }}
 void cloudy_note_shown(void) { @autoreleasepool {
-    if(!mode && panel.visible)[NSUserDefaults.standardUserDefaults setInteger:currentBuild() forKey:presentedBuildKey];
+    if(!capturing && panel.visible)[NSUserDefaults.standardUserDefaults setInteger:currentBuild() forKey:presentedBuildKey];
 }}

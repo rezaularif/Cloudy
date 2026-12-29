@@ -9,9 +9,11 @@ resources = Path(sys.argv[1])
 icons = resources / "Icons"
 icons.mkdir(exist_ok=True)
 for source in Path("macos/Icons").glob("*.svg"):
-    # UI metadata is only used by the original design tool.
-    svg = re.sub(r' data-(?:color|stroke)="[^"]*"', "", source.read_text())
+    # Strip design-tool metadata, XML comments, and redundant whitespace.
+    svg = re.sub(r'<!--.*?-->', "", source.read_text(), flags=re.S)
+    svg = re.sub(r' data-(?:color|stroke)="[^"]*"', "", svg)
     svg = re.sub(r'>\s+<', "><", svg)
+    svg = re.sub(r'\s{2,}', " ", svg)
     (icons / source.name).write_text(svg.strip())
 (icons / "NOTICE.txt").write_bytes(Path("macos/Icons/NOTICE.txt").read_bytes())
 

@@ -22,7 +22,7 @@ struct History {
 // Cloudflare can return the same empty script list for a restricted token
 // and for an unused account. Traffic is a reason to check access, not proof.
 fn check_build_access(a: App) -> bool {
-    if a.preview || !a.profile.watch { return false }
+    if !a.profile.watch { return false }
     a.history.access_denied || (a.history.empty_catalog &&
         (!a.snapshot.workers.is_empty() || a.snapshot.stats.requests > 0.0 || a.snapshot.usage.requests > 0.0))
 }
@@ -47,14 +47,4 @@ fn ago(now: i64, at: i64) -> str {
     else if age < 3600 { "${age / 60}m" }
     else if age < 86400 { "${age / 3600}h" }
     else { "${age / 86400}d" }
-}
-
-fn demo_history(now: i64) -> History {
-    History { checked: now, rows: [
-        Change { name: "api-gateway", state: 2, at: now - 42, detail: "main" },
-        Change { name: "image-resizer", state: 3, at: now - 180, detail: "100% of traffic" },
-        Change { name: "edge-auth", state: 4, at: now - 480, detail: "main" },
-        Change { name: "api-gateway", state: 3, at: now - 2160, detail: "100% of traffic" },
-        Change { name: "webhook-router", state: 7, at: now - 3780, detail: "20% / 80% of traffic" }
-    ] }
 }

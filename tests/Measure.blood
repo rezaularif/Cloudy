@@ -1,0 +1,23 @@
+namespace cloudy
+
+// Only allow the navigation actions exercised by WindowProbe. The timing
+// run must never initiate a request or save changes to the user's settings.
+fn exercise(mut a: App) needs { Mac, std.sys.Host } {
+    let now: i64 = 1798460400
+    a.page = .Overview
+    a.profile = Profile { watch: true, refresh: 3 }
+    a.snapshot = sample(ONE_DAY, "", now, false)
+    a.history = fixture_history(now)
+    Mac.measure_begin()
+    render(a, now)
+    Mac.measure_show()
+    loop {
+        let code = Mac.event()
+        if code == QUIT { return }
+        if code == OPENED { render(a, now); Mac.measure_show() }
+        if code == DETAILS || code == HISTORY || code == BACK || code == LIST {
+            handle(mut a, code, now)
+            render(a, now)
+        }
+    }
+}

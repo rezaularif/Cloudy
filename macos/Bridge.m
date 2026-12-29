@@ -9,7 +9,6 @@ static NSPanel *guide;
 static NSPanel *startupGuide;
 static BOOL transitionPage, wasBusy, showingBusy, refreshFailed;
 static NSInteger segmentAction,previousSegment;
-static NSRect segmentFrame;
 static int iconState;
 static NSString *baseTip,*buildTip;
 static void updateMenu(void);
@@ -33,14 +32,18 @@ static void takeResponse(void);
 static NSData *reply, *activityData;
 static NSInteger responseStatus;
 static _Atomic NSUInteger generation;
-static int mode, page=-1;
+static int page=-1;
 #ifdef CLOUDY_TEST
+static BOOL capturing=YES;
 static NSString *keyService,*profileKey;
 #else
+static const BOOL capturing=NO;
 static NSString *const profileKey=@"cloudy.profile.v1";
 static NSString *const keyService=@"app.cloudy.workers.analytics";
 #endif
 static NSMutableArray<NSNumber *> *events;
+static NSMutableArray<CloudButton *> *buttonPool;
+static NSMutableArray<CloudSegments *> *segmentPool;
 
 static void enqueue(int code) {
     [events addObject:@(code)];
@@ -81,7 +84,7 @@ void cloudy_show(void);
 }
 - (void)backToApp:(id)sender {closeGuide();cloudy_show(); enqueue(-3);}
 - (void)openLoginItems:(id)sender {
-    if(mode!=2)[SMAppService openSystemSettingsLoginItems];
+    if(!capturing)[SMAppService openSystemSettingsLoginItems];
 }
 - (void)toggle:(id)sender {
     if (panel.visible) dismissPanel();
@@ -93,7 +96,7 @@ void cloudy_show(void);
 - (void)tap:(NSControl *)sender {
     int code=(int)sender.tag;
     if ([sender isKindOfClass:CloudSegments.class]) {
-        segmentAction=code;segmentFrame=sender.frame;previousSegment=((CloudSegments *)sender).initialIndex;
+        segmentAction=code;previousSegment=((CloudSegments *)sender).initialIndex;
         code+=(int)((NSSegmentedControl *)sender).selectedSegment;
     }
     if ([sender isKindOfClass:NSPopUpButton.class]) code+=(int)((NSPopUpButton *)sender).indexOfSelectedItem;
@@ -118,32 +121,34 @@ static void editMenu(void) {
     NSApp.mainMenu=menu;
 }
 
-int cloudy_start(void) { @autoreleasepool {
+static void createStatusItem(void) {
+    item=[NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+    NSStatusBarButton *b=item.button;
+    b.image=glyph(@"cloud");
+    b.font=[NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium];
+    b.imagePosition=NSImageLeading; b.target=host; b.action=@selector(toggle:);
+    [b setAccessibilityLabel:@"Cloudy Workers monitor"];
+}
+
+void cloudy_start(void) { @autoreleasepool {
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
     host=[CloudHost new]; NSApp.delegate=host;
     events=[NSMutableArray new];
     editMenu();
     [NSApp finishLaunching];
-    NSArray *args=NSProcessInfo.processInfo.arguments;
-    mode=[args containsObject:@"--capture"] ? 2 : [args containsObject:@"--preview"] ? 1 : 0;
-    if (mode==2) NSApp.appearance=[NSAppearance appearanceNamed:[args containsObject:@"--dark"] ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+#ifdef CLOUDY_TEST
+    NSApp.appearance=[NSAppearance appearanceNamed:[NSProcessInfo.processInfo.arguments containsObject:@"--dark"] ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+#endif
     root=[[CloudCanvas alloc] initWithFrame:NSMakeRect(0,0,width,500)];
     root.strokes=[NSMutableArray arrayWithCapacity:70];root.readouts=[NSMutableArray new];
-    if (mode!=2) {
-        item=[NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
-        NSStatusBarButton *b=item.button;
-        b.image=glyph(@"cloud");
-        b.imagePosition=NSImageLeading; b.target=host; b.action=@selector(toggle:);
-        [b setAccessibilityLabel:@"Cloudy Workers monitor"];
-    }
+    if (!capturing)createStatusItem();
     NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;
     config.HTTPMaximumConnectionsPerHost=6;
     config.timeoutIntervalForRequest=20; config.timeoutIntervalForResource=35;
     config.URLCache=nil; config.HTTPCookieStorage=nil; config.URLCredentialStorage=nil;
     session=[NSURLSession sessionWithConfiguration:config delegate:host delegateQueue:nil];
-    if (!mode) dispatch_async(dispatch_get_main_queue(), ^{ startUpdates(); });
-    return mode;
+    if (!capturing) dispatch_async(dispatch_get_main_queue(), ^{ startUpdates(); });
 }}
 
 int cloudy_visible(void) { return panel.visible; }
@@ -175,6 +180,7 @@ static void dismissPanel(void) {
     viewport.documentView=nil;viewport=nil;panel.contentView=nil;
     [panel close];panel=nil;wasBusy=NO;
     if(page!=0)removeLayout();
+    [buttonPool removeAllObjects];[segmentPool removeAllObjects];
 }
 static void placePanel(void){
     NSWindow *bar=item.button.window;
@@ -189,7 +195,7 @@ static void placePanel(void){
     if(!NSEqualRects(panel.frame,frame))[panel setFrame:frame display:YES];
 }
 void cloudy_show(void) { @autoreleasepool {
-    if(mode==2)return;
+    if(capturing)return;
     if(panel.visible){placePanel();return;}
     closeGuide();
     panel=[[CloudPanel alloc] initWithContentRect:(NSRect){NSZeroPoint,panelSize}
@@ -221,20 +227,24 @@ void cloudy_show(void) { @autoreleasepool {
     }
 }}
 static void removeLayout(void) {
+    if(!buttonPool)buttonPool=[NSMutableArray arrayWithCapacity:24];
+    if(!segmentPool)segmentPool=[NSMutableArray arrayWithCapacity:4];
     for(NSView *v in root.subviews.copy) {
         if((page==0 && (v==secret || v==account || v==accountName)) || ((page==4 || page==6 || page==7 || page==5) && v==search)) continue;
         [v removeFromSuperview];
+        if([v isMemberOfClass:CloudButton.class] && !((CloudButton *)v).overlayIcon && buttonPool.count<24)[buttonPool addObject:(CloudButton *)v];
+        else if([v isKindOfClass:CloudSegments.class] && !((CloudSegments *)v).sliding && segmentPool.count<4)[segmentPool addObject:(CloudSegments *)v];
     }
     [root.strokes removeAllObjects];[root.readouts removeAllObjects];[root removeAllToolTips];
 }
 void cloudy_appearance(int theme) { @autoreleasepool {
-    if(mode==2)return;
+    if(capturing)return;
     NSApp.appearance=theme==0?nil:[NSAppearance appearanceNamed:theme==2?NSAppearanceNameDarkAqua:NSAppearanceNameAqua];
     [panel.contentView setNeedsDisplay:YES];[guide.contentView setNeedsDisplay:YES];
 }}
 static NSRect availableFrame(void) {
     NSScreen *screen=item.button.window.screen?:NSScreen.mainScreen;
-    return mode==2||!screen?NSMakeRect(0,0,1440,960):screen.visibleFrame;
+    return capturing||!screen?NSMakeRect(0,0,1440,960):screen.visibleFrame;
 }
 static CGFloat scaleFor(NSRect area) {
     return MIN(requestedScale,MAX(1,NSWidth(area)-12)/width);
@@ -253,14 +263,15 @@ int cloudy_available(void) { @autoreleasepool {
 void cloudy_begin(int h,int newPage) { @autoreleasepool {
     BOOL changed=page!=newPage;
     if(changed) [root.window makeFirstResponder:nil];
-    transitionPage=changed && page>=0 && mode!=2 && panel.visible;
+    transitionPage=changed && page>=0 && !capturing && panel.visible;
     if(changed){search=nil;[events removeObject:@(-5)];}
     page=newPage;removeLayout();
     NSRect area=availableFrame();
     CGFloat panelScale=scaleFor(area);
     NSSize size=NSMakeSize(floor(width*panelScale),ceil(h*panelScale));
-    root.frame=(NSRect){NSZeroPoint,size};
-    root.bounds=NSMakeRect(0,0,width,h);
+    NSRect frame=(NSRect){NSZeroPoint,size}, bounds=NSMakeRect(0,0,width,h);
+    if(!NSEqualRects(root.frame,frame))root.frame=frame;
+    if(!NSEqualRects(root.bounds,bounds))root.bounds=bounds;
     panelSize=NSMakeSize(size.width,MIN(size.height,NSHeight(area)-18));
     if(panel.visible) {
         viewport.layer.cornerRadius=16*panelScale;
@@ -268,7 +279,7 @@ void cloudy_begin(int h,int newPage) { @autoreleasepool {
     }
     if(changed)[viewport.contentView scrollToPoint:NSZeroPoint];
 }}
-static BOOL motion(void){return mode!=2 && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;}
+static BOOL motion(void){return !capturing && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;}
 void cloudy_finish(void) { @autoreleasepool {
     root.needsDisplay=YES;
     if(transitionPage && motion()){
@@ -302,29 +313,32 @@ static void menuState(int state,NSString *hint) {
     buildTip=hint;updateMenu();
 }
 static void updateMenu(void) {
+    if(!item)return;
     NSString *tip=buildTip.length?[NSString stringWithFormat:@"%@\n%@",baseTip?:@"Cloudy",buildTip]:baseTip;
     if(![item.button.toolTip isEqual:tip]){ item.button.toolTip=tip;[item.button setAccessibilityLabel:tip]; }
 }
 void cloudy_caption(const void *s,size_t n,const void *hint,size_t hn,int busy) { @autoreleasepool {
     NSString *title=string(s,n);baseTip=string(hint,hn);showingBusy=busy>0;refreshFailed=busy<0;
-    if(![item.button.title isEqual:title]){item.button.title=title;item.button.font=[NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium];}
+    if(item && ![item.button.title isEqual:title])item.button.title=title;
     updateMenu();
 }}
-static NSFont *typeface(CGFloat size,int style) {
-    NSFontWeight weight=style==1||style==3?NSFontWeightSemibold:style==4?NSFontWeightBold:NSFontWeightRegular;
-    NSFont *font=style>=2?[NSFont monospacedDigitSystemFontOfSize:size weight:weight]:[NSFont systemFontOfSize:size weight:weight];
-    if(style==4)font=[NSFont fontWithDescriptor:[font.fontDescriptor fontDescriptorWithDesign:NSFontDescriptorSystemDesignRounded] size:size]?:font;
-    return font;
+static BOOL fitsEasily(const uint8_t *s,size_t n,int size,int w) {
+    // Fast conservative upper bound for ASCII text; non-ASCII falls through to CoreText.
+    double bound=0;
+    for(size_t i=0;i<n;i++){
+        uint8_t c=s[i];
+        if(c>=128)return NO;
+        bound+=(c<='9'||c==' '||c==':'||c=='/'||c=='-'||c=='.'||c==',')?0.68:(c>='a'&&c<='z')?0.78:1.05;
+    }
+    return bound*size<=w;
 }
 void cloudy_label(const void *s,size_t n,int x,int y,int w,int size,int style,int tint,int align) { @autoreleasepool {
+    if(!n)return;
     NSString *text=string(s,n);if(!text.length)return;
     NSFont *font=typeface(size,style);
     NSRect r=NSMakeRect(x,y,w,ceil(size*1.38)+1);
-    NSMutableParagraphStyle *p=[NSMutableParagraphStyle new];
-    p.lineBreakMode=NSLineBreakByTruncatingTail;
-    p.alignment=align==1?NSTextAlignmentCenter:align==2?NSTextAlignmentRight:NSTextAlignmentLeft;
-    NSDictionary *attr=@{NSFontAttributeName:font,NSForegroundColorAttributeName:ink(tint),NSParagraphStyleAttributeName:p};
-    if([text sizeWithAttributes:attr].width>w)[root addToolTipRect:r owner:text userData:NULL];
+    NSDictionary *attr=@{NSFontAttributeName:font,NSForegroundColorAttributeName:ink(tint),NSParagraphStyleAttributeName:paraStyle(align)};
+    if(!fitsEasily((const uint8_t *)s,n,size,w) && [text sizeWithAttributes:attr].width>w)[root addToolTipRect:r owner:text userData:NULL];
     [root.strokes addObject:^(BOOL dark){(void)dark;[text drawInRect:r withAttributes:attr];}];
     NSAccessibilityElement *el=[NSAccessibilityElement accessibilityElementWithRole:NSAccessibilityStaticTextRole frame:NSZeroRect label:text parent:root];
     [el setAccessibilityFrameInParentSpace:r];[root.readouts addObject:el];
@@ -387,7 +401,9 @@ static CAAnimationGroup *syncAnimation(BOOL arrows) {
     static CAAnimationGroup *check,*refresh;
     if(!check || !refresh){
         NSData *bytes=[NSData dataWithContentsOfFile:resource(@"Cloudy-Refresh.json")];
-        if(!bytes.length && mode==2)bytes=[NSData dataWithContentsOfFile:@"Design/Motion/Cloudy-Refresh.json"];
+#ifdef CLOUDY_TEST
+        if(!bytes.length)bytes=[NSData dataWithContentsOfFile:@"Design/Motion/Cloudy-Refresh.json"];
+#endif
         if(!bytes.length)return nil;
         NSDictionary *file=[NSJSONSerialization JSONObjectWithData:bytes options:0 error:nil];
         double fps=[file[@"fr"] doubleValue];
@@ -405,7 +421,10 @@ static CALayer *refreshLayer(CloudButton *button,NSString *name,int tint) {
     icon.position=CGPointMake(NSMidX(button.bounds),NSMidY(button.bounds));
     icon.contentsScale=button.window.backingScaleFactor?:NSScreen.mainScreen.backingScaleFactor;
     NSImage *image=tintedGlyph(name,18,tint);
-    icon.contents=(__bridge id)[image CGImageForProposedRect:NULL context:nil hints:nil];
+    NSAppearance *app=button.window ? button.effectiveAppearance : NSApp.effectiveAppearance;
+    [app performAsCurrentDrawingAppearance:^{
+        icon.contents=(__bridge id)[image CGImageForProposedRect:NULL context:nil hints:nil];
+    }];
     [button.layer addSublayer:icon];
     return icon;
 }
@@ -437,6 +456,21 @@ static void animateRefresh(CloudButton *button) {
         });
     }
 }
+static CloudButton *takeButton(NSRect frame) {
+    CloudButton *b=buttonPool.lastObject;
+    if(b){
+        [buttonPool removeLastObject];
+        b.frame=frame;b.title=@"";b.toolTip=nil;b.image=nil;b.contentTintColor=nil;b.imagePosition=NSNoImage;
+        b.inlineIcon=nil;b.leadingIcon=NO;b.overlayIcon=NO;b.style=0;b.metricSelected=NO;b.metricMarker=NSZeroRect;
+        b.keyEquivalent=@"";b.keyEquivalentModifierMask=0;b.hovered=NO;b.highlighted=NO;b.wantsLayer=NO;
+        [b setAccessibilityLabel:nil];[b setAccessibilityHelp:nil];[b setAccessibilityValue:nil];
+        b.needsDisplay=YES;
+        return b;
+    }
+    b=[[CloudButton alloc] initWithFrame:frame];
+    b.bordered=NO;
+    return b;
+}
 void cloudy_symbol(const void *s,size_t n,const void *hint,size_t hn,int x,int y,int size,int tint,int code) { @autoreleasepool {
     NSString *text=string(hint,hn);
     NSString *name=string(s,n);
@@ -444,8 +478,8 @@ void cloudy_symbol(const void *s,size_t n,const void *hint,size_t hn,int x,int y
         [root.strokes addObject:^(BOOL dark){(void)dark;drawIcon(name,NSMakeRect(x+(28-size)*.5,y+(28-size)*.5,size,size),tint);}];return;
     }
     NSImage *symbol=tintedGlyph(name,size,tint);
-    CloudButton *b=[[CloudButton alloc] initWithFrame:NSMakeRect(x,y,28,28)];
-    b.bordered=NO; b.title=@""; b.image=symbol;b.imagePosition=NSImageOnly;b.contentTintColor=ink(tint);
+    CloudButton *b=takeButton(NSMakeRect(x,y,28,28));
+    b.image=symbol;b.imagePosition=NSImageOnly;b.contentTintColor=ink(tint);
     b.toolTip=text; [b setAccessibilityLabel:text];
     target(b,code);
     if([name isEqual:@"refresh"]){
@@ -456,8 +490,8 @@ void cloudy_symbol(const void *s,size_t n,const void *hint,size_t hn,int x,int y
     }
 }}
 void cloudy_link_button(const void *s,size_t n,const void *icon,size_t len,int x,int y,int w,int leading,int code) { @autoreleasepool {
-    CloudButton *b=[[CloudButton alloc] initWithFrame:NSMakeRect(x,y,w,28)];
-    b.bordered=NO;b.style=3;b.title=string(s,n);b.inlineIcon=string(icon,len);b.leadingIcon=leading;
+    CloudButton *b=takeButton(NSMakeRect(x,y,w,28));
+    b.style=3;b.title=string(s,n);b.inlineIcon=string(icon,len);b.leadingIcon=leading;
     if([b.inlineIcon isEqual:@"github"]) b.style=0;
     if([b.inlineIcon isEqual:@"unlink"]) b.style=4;
     CGFloat content=ceil([b.title sizeWithAttributes:@{NSFontAttributeName:typeface(12,1)}].width)+35;
@@ -466,8 +500,8 @@ void cloudy_link_button(const void *s,size_t n,const void *icon,size_t len,int x
     [b setAccessibilityLabel:b.title];target(b,code);
 }}
 void cloudy_button(const void *s,size_t n,int x,int y,int w,int h,int style,int code) { @autoreleasepool {
-    CloudButton *b=[[CloudButton alloc] initWithFrame:NSMakeRect(x,y,w,h)];
-    b.bordered=NO; b.style=style;b.title=string(s,n);
+    CloudButton *b=takeButton(NSMakeRect(x,y,w,h));
+    b.style=style;b.title=string(s,n);
     if (style==1 && code) b.keyEquivalent=@"\r";
     if (code==1) b.toolTip=@"Quit Cloudy (⌘Q)";
     if (code==116) {
@@ -483,20 +517,37 @@ void cloudy_button(const void *s,size_t n,int x,int y,int w,int h,int style,int 
     [b setAccessibilityLabel:b.title];
     target(b,code);
 }}
+void cloudy_metric_button(const void *p,size_t n,const void *help,size_t hn,int x,int y,int w,int code,int selected,int gutter) { @autoreleasepool {
+    CloudButton *b=takeButton(NSMakeRect(x,y,w,63));
+    b.style=5;b.title=string(p,n);
+    b.toolTip=string(help,hn);
+    CGFloat d=gutter>=10?6:4;
+    b.metricMarker=NSMakeRect(ceil((gutter-d)/2),8,d,d);
+    b.metricSelected=selected!=0;
+    [b setAccessibilityLabel:b.title];[b setAccessibilityHelp:b.toolTip];
+    [b setAccessibilityValue:selected?@"Chart selected":@""];
+    target(b,code);
+}}
 void cloudy_segment(const void *s,size_t n,int x,int y,int w,int selected,int code) { @autoreleasepool {
-    // The convenience initializer measures a full system control for every
-    // render. We already know our frame and widths, including for hit testing.
     NSArray *labels=[string(s,n) componentsSeparatedByString:@"|"];
-    CloudSegments *v=[[CloudSegments alloc] initWithFrame:NSMakeRect(x,y,w,28)];
-    v.trackingMode=NSSegmentSwitchTrackingSelectOne;v.segmentCount=labels.count;
-    v.segmentDistribution=NSSegmentDistributionFillEqually;
+    NSRect frame=NSMakeRect(x,y,w,28);
+    CloudSegments *v=segmentPool.lastObject;
+    if(v){
+        [segmentPool removeLastObject];
+        v.frame=frame;v.sliding=NO;v.needsDisplay=YES;
+    }else{
+        v=[[CloudSegments alloc] initWithFrame:frame];
+        v.trackingMode=NSSegmentSwitchTrackingSelectOne;
+        v.segmentDistribution=NSSegmentDistributionFillEqually;
+    }
+    v.segmentCount=labels.count;
     for(NSUInteger i=0;i<labels.count;i++){
         [v setLabel:labels[i] forSegment:i];
         [v setWidth:(CGFloat)w/labels.count forSegment:i];
     }
     v.selectedSegment=selected;v.initialIndex=selected;
     target(v,code);
-    if(segmentAction && (code==segmentAction || (!code && NSEqualRects(v.frame,segmentFrame))) && selected!=previousSegment && motion()){
+    if(segmentAction && code==segmentAction && selected!=previousSegment && motion()){
         [v slideFrom:previousSegment];
     }
 }}
@@ -520,10 +571,48 @@ void cloudy_plot(const double *p,size_t n,int x,int y,int w,int h,int64_t start,
     [v setAccessibilityLabel:@"Requests over time, in UTC"];
     // Keep the gradient in the existing canvas bitmap. Redrawing it in a
     // scaled layer allocates large temporary surfaces on Retina displays.
-    [root.strokes addObject:^(BOOL dark){(void)dark;[v paintSeries];}];
+    [root.strokes addObject:^(BOOL dark){(void)dark;if(!v.seriesView)[v paintSeries];}];
     [root addSubview:v];
 }}
 
+static void selectMetric(CloudPlot *chart,int kind){
+    chart.metric=kind;
+    [chart setAccessibilityLabel:@[@"Invocations",@"Error rate",@"Request duration P99",@"CPU time P99",@"Wall time P99",@"Startup time P99"][kind]];
+}
+void cloudy_plot_metric(int kind) { @autoreleasepool {
+    CloudPlot *chart=(CloudPlot *)root.subviews.lastObject;
+    if(![chart isKindOfClass:CloudPlot.class] || kind<0 || kind>5)return;
+    selectMetric(chart,kind);
+    CloudSeries *series=[[CloudSeries alloc] initWithFrame:chart.frame];
+    series.clipsToBounds=YES;series.plot=chart;chart.seriesView=series;
+    [root addSubview:series positioned:NSWindowBelow relativeTo:chart];
+}}
+int cloudy_switch_metric(int kind,int code,const double *p,size_t n) { @autoreleasepool {
+    if(!panel.visible || kind<0 || kind>5 || n<2)return 0;
+    CloudPlot *chart=nil;
+    CloudButton *tile=nil;
+    for(NSView *v in root.subviews){
+        if([v isKindOfClass:CloudPlot.class])chart=(CloudPlot *)v;
+        if([v isKindOfClass:CloudButton.class] && v.tag==code)tile=(CloudButton *)v;
+    }
+    if(!chart.seriesView || !tile.enabled || chart.values.length!=n*sizeof(double))return 0;
+    for(NSView *v in root.subviews)if([v isKindOfClass:CloudButton.class]){
+        CloudButton *b=(CloudButton *)v;
+        if(b.metricSelected!=(b==tile)){
+            b.metricSelected=b==tile;
+            [b setAccessibilityValue:b.metricSelected?@"Chart selected":@""];
+            b.needsDisplay=YES;
+        }
+    }
+    selectMetric(chart,kind);
+    chart.values=[NSData dataWithBytes:p length:n*sizeof(double)];
+    if(motion()){
+        CATransition *fade=[CATransition animation];fade.type=kCATransitionFade;fade.duration=.16;
+        [chart.seriesView.layer addAnimation:fade forKey:@"metric"];
+    }
+    chart.seriesView.needsDisplay=YES;chart.needsDisplay=YES;
+    return 1;
+}}
 static void configureField(NSTextField *v,NSString *placeholder,NSString *label) {
     v.placeholderString=placeholder;v.font=[NSFont systemFontOfSize:13];
     v.bordered=NO; v.drawsBackground=NO; v.focusRingType=NSFocusRingTypeExterior;
@@ -559,12 +648,20 @@ void cloudy_clear(void) { @autoreleasepool {
     secret.stringValue=@"";[secret removeFromSuperview]; [account removeFromSuperview];
     [accountName removeFromSuperview];accountName=nil;secret=nil;account=nil;
 }}
+#include "WorkerMetrics.h"
 int64_t cloudy_read(int which, void *p,size_t n) { @autoreleasepool {
     if (which==5 || which==6) {
-        NSString *key=which==5?@"CFBundleShortVersionString":@"CloudyReleaseNote";
-        NSString *value=[NSBundle.mainBundle objectForInfoDictionaryKey:key];
-        if (!value && mode==2) value=[NSDictionary dictionaryWithContentsOfFile:@"macos/Info.plist"][key];
-        NSData *data=[value dataUsingEncoding:NSUTF8StringEncoding];
+        static NSData *cached[2];
+        int idx=which-5;
+        if (!cached[idx]) {
+            NSString *key=which==5?@"CFBundleShortVersionString":@"CloudyReleaseNote";
+            NSString *value=[NSBundle.mainBundle objectForInfoDictionaryKey:key];
+#ifdef CLOUDY_TEST
+            if (!value) value=[NSDictionary dictionaryWithContentsOfFile:@"macos/Info.plist"][key];
+#endif
+            cached[idx]=[value dataUsingEncoding:NSUTF8StringEncoding] ?: NSData.data;
+        }
+        NSData *data=cached[idx];
         if (n && n==data.length) memcpy(p,data.bytes,n);
         return data.length;
     }
@@ -572,10 +669,12 @@ int64_t cloudy_read(int which, void *p,size_t n) { @autoreleasepool {
         which==1 ? [account.stringValue dataUsingEncoding:NSUTF8StringEncoding] :
         which==3 ? [search.stringValue dataUsingEncoding:NSUTF8StringEncoding] :
         which==7 ? [accountName.stringValue dataUsingEncoding:NSUTF8StringEncoding] :
-        which==4 ? activityData : reply;
+        which==4 ? activityData :
+        which==8 || which==9 ? metricResults[which-8] : reply;
     if (n && n==data.length) {
         memcpy(p,data.bytes,n);
         if (which==2) reply=nil;
+        if (which==8 || which==9) metricResults[which-8]=nil;
     }
     return data.length;
 }}
@@ -599,4 +698,3 @@ void cloudy_link(const void *url,size_t n) { @autoreleasepool {
 #include "Startup.h"
 #include "Settings.h"
 #include "Accounts.h"
-#include "Capture.h"

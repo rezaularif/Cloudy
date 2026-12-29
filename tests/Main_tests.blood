@@ -54,9 +54,11 @@ test "switch Worker then return to the account without mixing the two" {
 
 test "returning from a Worker preserves the filtered list across range changes" {
     let a = App { page: .Details, from_list: true, filter: "edge", offset: 70 }
+    a.cache = sample(ONE_DAY, "", 1798460300, false)
     a.snapshot = sample(ONE_HOUR, "edge-auth", 1798460400, false)
     accept(mut a, sample(ONE_HOUR, "", 1798460410, false))
     assert a.page == .All && a.offset == 0 && worker_indices(a).len() == 1
+    assert a.cache.workers.is_empty() && a.cache.now == 0
 }
 
 test "directed error messages for offline, rate-limited and revoked sessions" {
@@ -66,7 +68,7 @@ test "directed error messages for offline, rate-limited and revoked sessions" {
     assert http_error(-1).contains("Keychain")
 }
 
-test "each preview range keeps the same billing usage and correct Worker totals" {
+test "each fixture range keeps the same billing usage and correct Worker totals" {
     let now: i64 = 1798460400
     for range in 0..4 {
         let s = sample(range.to_i32(), "", now, false)
@@ -174,8 +176,5 @@ test "a staged update is available from the dashboard and disconnected setup" {
     a.profile.account = "00000000000000000000000000000001"
     assert !show_update(a)
     a.page = .Details
-    assert !show_update(a)
-    a.page = .Overview
-    a.preview = true
     assert !show_update(a)
 }

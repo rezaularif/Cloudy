@@ -4,6 +4,8 @@
 #import "../macos/Bridge.m"
 #include <assert.h>
 
+static NSData *storedToken(void) { return readToken(@"analytics"); }
+
 static const char *testID="0123456789abcdef0123456789abcdef";
 static const char *legacyWatch="[{\"id\":\"0123456789abcdef0123456789abcdef\",\"name\":\"Work\",\"legacy\":true}]";
 static _Atomic int fixtureMode;
@@ -34,12 +36,12 @@ static _Atomic int metadataReads;
         if(fixtureMode==3)status=403;
         else if(fixtureMode==6)status=401;
         else if([path isEqual:@"/workers/scripts"]){
-            result=fixtureMode==4?@[]:@[@{@"id":@"sample",@"tag":@"abc123",@"modified_on":time}];
+            result=fixtureMode==4?@[]:@[@{@"id":@"sample-api",@"tag":@"abc123",@"modified_on":time}];
         } else if([path isEqual:@"/builds/builds/latest?external_script_ids=abc123"]){
             result=@{@"builds":@{@"abc123":@{@"status":fixtureMode==5?@"queued":fixtureMode==0?@"running":@"stopped",
                 @"created_on":time,@"stopped_on":time,@"build_outcome":fixtureMode==1?@"success":@"fail",
                 @"build_trigger_metadata":@{@"branch":@"main",@"commit_message":@"discard this"}}}};
-        } else if([path isEqual:@"/workers/scripts/sample/deployments?per_page=1"]){
+        } else if([path isEqual:@"/workers/scripts/sample-api/deployments?per_page=1"]){
             result=@{@"deployments":@[@{@"created_on":time,@"versions":@[@{@"percentage":@100}]}]};
         }else assert(0);
         payload=@{@"success":@(status==200),@"result":result?:NSNull.null};
@@ -198,7 +200,7 @@ static void testActivity(void) {
     cloudy_watch(legacyWatch,strlen(legacyWatch),0,1);assert(!monitor && metadataReads==0);
     cloudy_watch(legacyWatch,strlen(legacyWatch),1,0);
     assert(cloudy_event()==-4 && iconState==Building && metadataReads==3 && !monitor.poll);
-    assert([buildTip isEqual:@"sample · Building"]);
+    assert([buildTip isEqual:@"sample-api · Building"]);
     assert(![[[NSString alloc] initWithData:activityData encoding:NSUTF8StringEncoding] containsString:@"discard this"]);
     fixtureMode=1;cloudy_poll();
     assert(cloudy_event()==-4 && iconState==Deployed);
@@ -215,13 +217,13 @@ static void testActivity(void) {
     assert(cloudy_event()==-4 && metadataReads==before+1 && !iconState);
     assert([activitySnapshot()[@"empty_catalog"] isEqual:@YES]);
     fixtureMode=5;cloudy_poll();
-    assert(cloudy_event()==-4 && iconState==Queued && [buildTip isEqual:@"sample · Queued"]);
+    assert(cloudy_event()==-4 && iconState==Queued && [buildTip isEqual:@"sample-api · Queued"]);
     assert(![activitySnapshot()[@"empty_catalog"] boolValue] && ![activitySnapshot()[@"access_denied"] boolValue]);
     assert([activitySnapshot()[@"checked"] integerValue]>0);
     fixtureMode=0;cloudy_poll();
     assert(cloudy_event()==-4 && iconState==Building && monitor.poll);
     fixtureMode=1;cloudy_poll();
-    assert(cloudy_event()==-4 && iconState==Deployed && [buildTip isEqual:@"sample · Deployed"]);
+    assert(cloudy_event()==-4 && iconState==Deployed && [buildTip isEqual:@"sample-api · Deployed"]);
     cloudy_poll();cloudy_watch(legacyWatch,strlen(legacyWatch),0,0);
     assert(!iconState && !monitor && !activityData && !events.count);
 }
@@ -483,7 +485,7 @@ static void testTokenGuide(void) {
 
 static void testStartupGuide(void) {
     // Never change the test user's login items or launch System Settings.
-    assert(mode==2 && !startupGuide);
+    assert(capturing && !startupGuide);
     cloudy_startup();
     assert(!startupGuide);
     prepareStartupGuide();
@@ -530,6 +532,67 @@ static void testStartupGuide(void) {
     assert(!startupGuide);
 }
 
+static void testEpochAndDirectory(void) {
+    assert(epoch(@"2026-12-01T10:00:00.000Z")==1796119200);
+    assert(epoch(@"2026-12-01T10:00:00Z")==1796119200);
+    assert(epoch(@"2026-12-01T15:30:00+05:30")==1796119200);
+    assert(epoch(@"2026-12-01T06:00:00-04:00")==1796119200);
+    assert(epoch(@"2024-02-29T00:00:00Z")==1709164800);
+    assert(epoch(@"2026-02-29T00:00:00Z")==0);
+    assert(epoch(@"2026-12-01T10:00:00Zextra")==0);
+    assert(epoch(@"")==0 && epoch(NSNull.null)==0 && epoch(@123)==0);
+    // Virtualized account directory maps filtered rows, tooltips and AX press.
+    cloudy_begin(400,6);
+    const char *dir="[{\"index\":4,\"name\":\"Pinned\",\"meta\":\"Paid · 3 Workers\",\"suffix\":\"•••• 0004\",\"selected\":true,\"issue\":false,\"section\":\"Pinned\"},"
+                    "{\"index\":9,\"name\":\"Other\",\"meta\":\"Free · 1 Worker\",\"suffix\":\"•••• 0009\",\"selected\":false,\"issue\":true,\"section\":\"Other accounts\"}]";
+    cloudy_directory(dir,strlen(dir),100,200);
+    NSScrollView *scroll=(NSScrollView *)root.subviews.lastObject;
+    assert([scroll isKindOfClass:NSScrollView.class]);
+    AccountList *list=(AccountList *)scroll.documentView;
+    assert(list.rows.count==2 && list.headings.count==2);
+    assert([list rowAtPoint:NSMakePoint(10,35)]==0 && [list rowAtPoint:NSMakePoint(10,120)]==1);
+    assert([list rowAtPoint:NSMakePoint(-5,35)]==-1 && [list rowAtPoint:NSMakePoint(500,35)]==-1);
+    assert([list acceptsFirstResponder] && [list becomeFirstResponder] && list.focused==0);
+    NSEvent *down=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+        timestamp:0 windowNumber:0 context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:125];
+    [list keyDown:down];
+    assert(list.focused==1);
+    NSEvent *enter=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+        timestamp:0 windowNumber:0 context:nil characters:@"\r" charactersIgnoringModifiers:@"\r" isARepeat:NO keyCode:36];
+    [list keyDown:enter];
+    assert(cloudy_event()==209);
+    assert([list resignFirstResponder] && list.focused==-1);
+    assert([[list view:list stringForToolTip:0 point:NSZeroPoint userData:(void *)1] isEqual:@"Other · Free · 1 Worker"]);
+    NSArray *items=list.accessibilityChildren;
+    assert(items.count==2 && [[items[1] accessibilityLabel] containsString:@"Other"]);
+    assert([items[1] accessibilityPerformPress] && cloudy_event()==209);
+    // Single-point plot must ignore mouseMoved without crashing.
+    CloudPlot *tiny=[[CloudPlot alloc] initWithFrame:NSMakeRect(0,0,212,67)];
+    double one=5.0; tiny.values=[NSData dataWithBytes:&one length:sizeof(double)]; tiny.hover=-1;
+    [tiny mouseMoved:[NSEvent mouseEventWithType:NSEventTypeMouseMoved location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil eventNumber:0 clickCount:0 pressure:0]];
+    assert(tiny.hover==-1);
+}
+
+static void testDarkRefreshLayer(void) {
+    cloudy_appearance(2);
+    cloudy_begin(380,1);
+    cloudy_symbol("refresh",7,"Refresh",7,321,15,17,0,2);
+    CloudButton *btn=(CloudButton *)root.subviews.lastObject;
+    btn.wantsLayer=YES;
+    CALayer *layer=refreshLayer(btn,@"refresh",0);
+    CGImageRef cg=(__bridge CGImageRef)layer.contents;
+    assert(cg && CGImageGetWidth(cg)>=18);
+    size_t w=CGImageGetWidth(cg),h=CGImageGetHeight(cg);
+    uint8_t *px=calloc(w*h,4);
+    CGContextRef c=CGBitmapContextCreate(px,w,h,8,w*4,srgbSpace(),(CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGContextDrawImage(c,CGRectMake(0,0,w,h),cg);CGContextRelease(c);
+    int bright=0;
+    for(size_t i=0;i<w*h;i++)if(px[i*4+3]>128 && px[i*4]>200)bright++;
+    free(px);
+    assert(bright>10);
+    cloudy_appearance(0);
+}
+
 static void testRefreshShortcut(void) {
     cloudy_begin(380,1);
     cloudy_symbol("refresh",7,"Refresh",7,321,15,17,0,2);
@@ -553,8 +616,10 @@ int main(void) { @autoreleasepool {
     keyService=[@"app.cloudy.tests." stringByAppendingString:NSUUID.UUID.UUIDString];
     profileKey=keyService;
     assert(![NSUserDefaults.standardUserDefaults objectForKey:profileKey]);
-    assert(cloudy_start()==2);
+    cloudy_start();
+    assert(capturing);
     testGeneralControls();
+    testEpochAndDirectory();
     testPlanDetection();
     testEmptyCatalog();
     testTokenGuide();
@@ -576,10 +641,11 @@ int main(void) { @autoreleasepool {
     assert(cloudy_event()==-5 && cloudy_read(3,NULL,0)==6);
     cloudy_begin(451,4);assert(search.superview==root && [search.stringValue isEqual:@"worker"]);
     cloudy_begin(500,1);assert(!search && !root.subviews.count);
-    mode=0;
+    capturing=NO;
     testWindowSizing();
     testSettingsFocus();
     testRefreshShortcut();
+    testDarkRefreshLayer();
     cloudy_appearance(2);assert([NSApp.appearance.name isEqual:NSAppearanceNameDarkAqua]);
     cloudy_appearance(1);assert([NSApp.appearance.name isEqual:NSAppearanceNameAqua]);
     cloudy_appearance(0);assert(NSApp.appearance==nil);

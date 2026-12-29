@@ -1,7 +1,7 @@
 // macOS owns this list. Opening the guide never registers a login item.
 static SMAppServiceStatus startupStatus(void) {
     // Captures use fixtures and must not reflect the developer's login items.
-    return mode==2 ? SMAppServiceStatusNotRegistered : SMAppService.mainAppService.status;
+    return capturing ? SMAppServiceStatusNotRegistered : SMAppService.mainAppService.status;
 }
 
 static void startupCheck(NSRect rect) {
@@ -128,7 +128,7 @@ static void showStartupStatus(SMAppServiceStatus status) {
     StartupDragView *tile=[[StartupDragView alloc] initWithFrame:NSMakeRect(20,165,308,76)];
     tile.added=added;
     if(!added && !pending)tile.appURL=startupBundleURL();
-    BOOL installed=tile.appURL!=nil || mode==2;
+    BOOL installed=tile.appURL!=nil || capturing;
     if(added) {
         startupLabel(@"Startup is on",18,24,18,YES);
         startupLabel(@"Cloudy will appear in the menu bar when you sign in to your Mac.",49,43,13,NO);
@@ -175,7 +175,7 @@ static void prepareStartupGuide(void) {
     showStartupStatus(startupStatus());
 }
 void cloudy_startup(void) { @autoreleasepool {
-    if(mode==2)return;
+    if(capturing)return;
     dismissPanel();
     prepareStartupGuide();
     NSRect area=(item.button.window.screen?:NSScreen.mainScreen).visibleFrame;

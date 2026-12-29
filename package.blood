@@ -6,8 +6,8 @@ Package {
         symbols: ["cloudy_*"]
         macos: Link {
             c_sources: ["macos/Bridge.m"]
-            c_flags: ["-fobjc-arc"]
-            frameworks: ["AppKit", "Security", "Foundation", "QuartzCore", "ServiceManagement"]
+            c_flags: ["-fobjc-arc", "-Oz"]
+            frameworks: ["AppKit", "Security", "Foundation", "QuartzCore", "IOSurface", "ServiceManagement"]
         }
     }
 }

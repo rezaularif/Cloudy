@@ -92,10 +92,10 @@ static void prepareGuide(void) {
     [guide setFrameTopLeftPoint:NSMakePoint(NSMaxX(area)-NSWidth(guide.frame)-20,NSMaxY(area)-16)];
 }
 static void showGuide(void) {
-    if(mode==2)return;
+    if(capturing)return;
     prepareGuide();[guide orderFrontRegardless];
 }
 void cloudy_guide(int openBrowser) { @autoreleasepool {
-    if(mode==2)return;
+    if(capturing)return;
     dismissPanel();showGuide();if(openBrowser)[host showTokens:nil];
 }}

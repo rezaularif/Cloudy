@@ -31,30 +31,47 @@ static NSString *sampleID(NSInteger i){return [NSString stringWithFormat:@"%032l
             while((n=[stream read:buffer maxLength:sizeof buffer])>0)[data appendBytes:buffer length:n];
             [stream close];body=data;
         }
-        NSString *query=[NSJSONSerialization JSONObjectWithData:body options:0 error:nil][@"query"];
-        assert(query.length && [query containsString:identifier]);
-        BOOL detail=[query containsString:@"scriptName: "];
-        NSInteger count=sampleWorkers(index);
-        NSMutableArray *workers=[NSMutableArray new];
-        NSInteger total=0;
-        for(NSInteger j=0;j<(detail?1:count);j++){
-            NSString *name=j==0?@"api-gateway":j==1?@"image-resizer":j==2?@"storefront-production-long-worker-name":[NSString stringWithFormat:@"edge-worker-%ld",(long)j];
-            NSInteger hits=(j==0?840000:400000)/(index*(j+1));total+=hits;
-            [workers addObject:@{@"dimensions":@{@"scriptName":name},@"sum":@{@"requests":@(hits),@"errors":@(j%13)}}];
+        NSDictionary *post=[NSJSONSerialization JSONObjectWithData:body options:0 error:nil];
+        NSString *query=post[@"query"];
+        if([self.request.URL.path hasSuffix:@"/analytics/sql"]){
+            assert([self.request.URL.path containsString:identifier]);
+            assert([query containsString:@"scriptName = $worker"] && [post[@"params"][@"worker"] isEqual:@"api-gateway"]);
+            BOOL series=[query containsString:@"toStartOfInterval"];
+            NSMutableArray *data=[NSMutableArray new];
+            for(int j=0;j<(series?96:2);j++){
+                NSInteger count=series?4000+7*j:840000/index;
+                [data addObject:@{@"slot":@(series?1798460100-900*(96-j):j),
+                    @"invocations":@(count),@"failed":@(1+j%4),@"canceled":@3,
+                    @"duration":@(12450+j),@"cpu":@(1012+j),@"wall":@(13456+j),
+                    @"starts":@11,@"startup":@(1321+j)}];
+            }
+            payload=@{@"data":data};
+            if(failing==-2)status=403;
+        }else{
+            assert(query.length && [query containsString:identifier]);
+            BOOL detail=[query containsString:@"scriptName: "];
+            NSInteger count=sampleWorkers(index);
+            NSMutableArray *workers=[NSMutableArray new];
+            NSInteger total=0;
+            for(NSInteger j=0;j<(detail?1:count);j++){
+                NSString *name=j==0?@"api-gateway":j==1?@"image-resizer":j==2?@"storefront-production-long-worker-name":[NSString stringWithFormat:@"edge-worker-%ld",(long)j];
+                NSInteger hits=(j==0?840000:400000)/(index*(j+1));total+=hits;
+                [workers addObject:@{@"dimensions":@{@"scriptName":name},@"sum":@{@"requests":@(hits),@"errors":@(j%13)}}];
+            }
+            NSDictionary *sum=@{@"requests":@(total),@"errors":@22,@"subrequests":@(total/3),
+                @"cpuTimeUs":@125000,@"responseBodySize":@8213,@"clientDisconnects":@1};
+            NSDictionary *row=@{@"sum":sum,@"quantiles":@{@"cpuTimeP50":@2000,@"cpuTimeP99":@4000,@"wallTimeP50":@5000,@"wallTimeP99":@8000}};
+            NSMutableArray *trend=[NSMutableArray new];
+            NSISO8601DateFormatter *fmt=[NSISO8601DateFormatter new];
+            for(int j=0;j<96;j++){
+                NSString *slot=[fmt stringFromDate:[NSDate dateWithTimeIntervalSince1970:1798460400-900*(96-j)]];
+                [trend addObject:@{@"dimensions":@{@"slot":slot},@"sum":@{@"requests":@(total*(5+j*7%16)/1200)}}];
+            }
+            NSDictionary *data=@{@"total":@[row],@"usage0":@[row],@"scripts":workers,@"trend":trend,@"events":@[],@"codes":@[]};
+            payload=@{@"data":@{@"viewer":@{@"accounts":@[data]}}};
+            if(index==failing || failing==-1)status=403;
+            if(index==3 && [query containsString:@"responseBodySize"])payload=@{@"errors":@[@{@"message":@"unsupported field"}]};
         }
-        NSDictionary *sum=@{@"requests":@(total),@"errors":@22,@"subrequests":@(total/3),
-            @"cpuTimeUs":@125000,@"responseBodySize":@8213,@"clientDisconnects":@1};
-        NSDictionary *row=@{@"sum":sum,@"quantiles":@{@"cpuTimeP50":@2000,@"cpuTimeP99":@4000,@"wallTimeP50":@5000,@"wallTimeP99":@8000}};
-        NSMutableArray *trend=[NSMutableArray new];
-        NSISO8601DateFormatter *fmt=[NSISO8601DateFormatter new];
-        for(int j=0;j<96;j++){
-            NSString *slot=[fmt stringFromDate:[NSDate dateWithTimeIntervalSince1970:1798460400-900*(96-j)]];
-            [trend addObject:@{@"dimensions":@{@"slot":slot},@"sum":@{@"requests":@(total*(5+j*7%16)/1200)}}];
-        }
-        NSDictionary *data=@{@"total":@[row],@"usage0":@[row],@"scripts":workers,@"trend":trend,@"events":@[],@"codes":@[]};
-        payload=@{@"data":@{@"viewer":@{@"accounts":@[data]}}};
-        if(index==failing || failing==-1)status=403;
-        if(index==3 && [query containsString:@"responseBodySize"])payload=@{@"errors":@[@{@"message":@"unsupported field"}]};
     }else{
         NSString *path=self.request.URL.path;
         assert([path containsString:identifier]);
@@ -87,6 +104,7 @@ void cloudy_fixture(int step) { @autoreleasepool {
         keyService=[@"app.cloudy.stress." stringByAppendingString:NSUUID.UUID.UUIDString];profileKey=keyService;
         NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;
         config.protocolClasses=@[AccountFixture.class];config.URLCache=nil;
+        [session invalidateAndCancel];
         session=[NSURLSession sessionWithConfiguration:config delegate:host delegateQueue:nil];
         NSMutableArray *profiles=[NSMutableArray new];
         NSArray *names=@[@"Work",@"Personal",@"Northstar",@"Fieldnotes",@"Atlas Studio",@"Orbit Labs",@"Harbor"];
@@ -96,12 +114,12 @@ void cloudy_fixture(int step) { @autoreleasepool {
         }
         NSData *data=[NSJSONSerialization dataWithJSONObject:@{@"accounts":profiles,@"account":sampleID(1),@"refresh":@3} options:0 error:nil];
         [NSUserDefaults.standardUserDefaults setObject:data forKey:profileKey];
-        mode=0;
+        capturing=NO;
     }else if(step==1){
-        mode=2;
+        capturing=YES;
         NSApp.appearance=[NSAppearance appearanceNamed:[NSProcessInfo.processInfo.arguments containsObject:@"--dark"]?NSAppearanceNameDarkAqua:NSAppearanceNameAqua];
     }
-    else if(step==2){mode=0;}
+    else if(step==2){capturing=NO;}
     else if(step==3){
         assert(account.editable && !account.stringValue.length && !secret.stringValue.length);
         account.stringValue=sampleID(35);secret.stringValue=[@"offline-" stringByAppendingString:sampleID(35)];
@@ -171,6 +189,35 @@ void cloudy_fixture(int step) { @autoreleasepool {
             if(button.tag==94)dismiss=button.enabled && NSMinY(button.frame)>60;
         }
         assert(version && dismiss);
+    }else if(step==23){failing=-2;}
+    else if(step==24){
+        if(!panel.visible)cloudy_show();
+        [panel displayIfNeeded];[CATransaction flush];
+        assert(panel.visible && root.layer.contents);
+    }else if(step==25){
+        CloudPlot *plot=nil;
+        for(NSView *v in root.subviews)if([v isKindOfClass:CloudPlot.class])plot=(CloudPlot *)v;
+        assert(plot && plot.values.length>=168*sizeof(double));
+        assert(plot.seriesView && plot.metric>=0 && plot.metric<6);
+        for(NSView *v in root.subviews)if([v isKindOfClass:CloudButton.class] && v.tag>=120 && v.tag<126)
+            assert(((CloudButton *)v).metricSelected==(v.tag==120+plot.metric));
+        for(int j=0;j<12;j++){
+            NSPoint p=[plot pointAt:j*15];
+            NSEvent *e=[NSEvent mouseEventWithType:NSEventTypeMouseMoved location:[plot convertPoint:p toView:nil]
+                modifierFlags:0 timestamp:0 windowNumber:panel.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0];
+            [plot mouseMoved:e];[panel displayIfNeeded];
+            assert(plot.hover==j*15);
+        }
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.05]];
+    }else if(step==26){
+        dismissPanel();
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.15]];
+    }else if(step>=30 && step<36){
+        NSInteger tag=120+step-30;
+        NSButton *tile=nil;
+        for(NSView *v in root.subviews)if([v isKindOfClass:CloudButton.class] && v.tag==tag)tile=(NSButton *)v;
+        assert(tile.enabled && tile.toolTip.length && tile.accessibilityLabel.length);
+        assert([tile sendAction:tile.action to:tile.target]);
     }
 }}
 void cloudy_expect(int ok,const void *p,size_t n) { @autoreleasepool {
@@ -178,6 +225,7 @@ void cloudy_expect(int ok,const void *p,size_t n) { @autoreleasepool {
 }}
 
 int cloudy_live(void){
+    if([NSProcessInfo.processInfo.arguments containsObject:@"--worker-windows"])return 2;
     return [NSProcessInfo.processInfo.arguments containsObject:@"--windows"];
 }
 void cloudy_measure_window(int expectedWidth) { @autoreleasepool {

@@ -72,7 +72,8 @@ test "recent counts and UTC minute bins stay attached after sorting" {
       "scripts":[{"dimensions":{"scriptName":"small"},"sum":{"requests":7,"errors":0}},
                  {"dimensions":{"scriptName":"large"},"sum":{"requests":100,"errors":1}}],
       "recent":[{"dimensions":{"scriptName":"large"},"sum":{"requests":9}}],
-      "pulse":[{"dimensions":{"scriptName":"large","slot":"2026-04-02T17:45:00Z"},"sum":{"requests":4}},
+      "pulse":[{"dimensions":{"scriptName":"large","slot":"2026-04-02T17:44:30Z"},"sum":{"requests":99}},
+               {"dimensions":{"scriptName":"large","slot":"2026-04-02T17:45:00Z"},"sum":{"requests":4}},
                {"dimensions":{"scriptName":"large","slot":"2026-04-02T17:59:00Z"},"sum":{"requests":7}}]
     }]}}}"#
     let s = parse(q, raw)?

@@ -1,7 +1,6 @@
-// Offline layout checks and icon generation. Only available in --capture,
-// which never loads defaults, the Keychain or the network.
+// Only linked into the isolated screenshot and stress harnesses.
 void cloudy_capture(const void *s,size_t n) { @autoreleasepool {
-    if (mode!=2) return;
+    if (!capturing) return;
     NSString *name=string(s,n);
     if ([name isEqual:@"MenuStates"]) {
         // Render the actual status item artwork at menu-bar scale for QA.
@@ -20,26 +19,6 @@ void cloudy_capture(const void *s,size_t n) { @autoreleasepool {
             cloudy_label(title.UTF8String,strlen(title.UTF8String),x,y+31,120,12,1,1,1);
         }
         cloudy_finish();
-    }
-    if ([name isEqual:@"icon"]) {
-        NSImage *art=[[NSImage alloc] initWithContentsOfFile:@"Design/Assets/Cloudy-App-Icon@2x.avif"];
-        if(!art)abort();
-        for (NSNumber *size in @[@16,@32,@128,@256,@512]) for (int factor=1;factor<=2;factor++) {
-            int pixels=size.intValue*factor;
-            NSBitmapImageRep *bmp=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:pixels pixelsHigh:pixels
-                bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
-            [NSGraphicsContext saveGraphicsState];
-            NSGraphicsContext.currentContext=[NSGraphicsContext graphicsContextWithBitmapImageRep:bmp];
-            NSAffineTransform *t=[NSAffineTransform transform]; [t translateXBy:0 yBy:pixels];[t scaleXBy:pixels/100.0 yBy:-pixels/100.0];[t concat];
-            NSBezierPath *tile=[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(9,9,82,82) xRadius:19 yRadius:19];
-            [tile addClip];NSGraphicsContext.currentContext.imageInterpolation=NSImageInterpolationHigh;
-            NSAffineTransform *flip=[NSAffineTransform transform];[flip translateXBy:0 yBy:100];[flip scaleXBy:1 yBy:-1];[flip concat];
-            [art drawInRect:NSMakeRect(9,9,82,82) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1];
-            [NSGraphicsContext restoreGraphicsState];
-            NSString *file=[NSString stringWithFormat:@"build/Cloudy.iconset/icon_%@x%@%@.png",size,size,factor==1?@"":@"@2x"];
-            [[bmp representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:file atomically:YES];
-        }
-        return;
     }
     static NSWindow *window;
     if (!window) {
@@ -77,5 +56,8 @@ void cloudy_capture(const void *s,size_t n) { @autoreleasepool {
     NSBitmapImageRep *bmp=[view bitmapImageRepForCachingDisplayInRect:view.bounds];
     [view cacheDisplayInRect:view.bounds toBitmapImageRep:bmp];
     NSString *file=[NSString stringWithFormat:@"build/%@%@.png",name,[NSProcessInfo.processInfo.arguments containsObject:@"--dark"] ? @"-dark" : @""];
-    [[bmp representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:file atomically:YES];
+    NSData *png=[bmp representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    if(!png.length || ![png writeToFile:file atomically:YES]){
+        NSLog(@"Failed to write capture %@",file);abort();
+    }
 }}

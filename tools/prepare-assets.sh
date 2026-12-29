@@ -11,9 +11,9 @@ for name in Badge Hero; do
 done
 if command -v rimage >/dev/null; then
     mkdir "$tmp/small"
-    rimage oxipng --quiet --effort 3 --quantization 96 --dithering 1 -x \
-        -d "$tmp/small" "$tmp/Hero.png"
-    mv "$tmp/small/Hero.png" "$tmp/Hero.png"
+    rimage oxipng --quiet --effort 6 --quantization 96 --dithering 1 -x \
+        -d "$tmp/small" "$tmp/Badge.png" "$tmp/Hero.png"
+    mv "$tmp/small/Badge.png" "$tmp/small/Hero.png" "$tmp/"
 fi
 mv "$tmp/Badge.png" "$tmp/Hero.png" build/Assets/
 cp Design/Motion/Cloudy-Refresh.json build/Assets/

@@ -1,0 +1,45 @@
+namespace cloudy
+
+pub fn main() {
+    provide { Mac, std.sys.Host } {
+        Mac.start()
+        let a = App {}
+        let now = seconds()
+        if Mac.upgraded() == 1 { a.changelog = release_lines(read_mac(6)) }
+        let p = saved_profile(read_mac(0))
+        if valid_profile(p) {
+            a.profile = p
+            Mac.appearance(a.profile.appearance)
+            a.page = .Overview
+            reset_accounts(mut a)
+            monitor_accounts(a)
+            Mac.schedule(cadence(a.profile.refresh))
+            reload(mut a, now)
+        }
+        if a.page == .Connect || !a.changelog.is_empty() {
+            render(a, now)
+            Mac.show()
+            if !a.changelog.is_empty() { Mac.note_shown() }
+        } else { caption(a) }
+        loop {
+            let code = Mac.event()
+            if code == QUIT { break }
+            let time = seconds()
+            if code == OPENED && Mac.visible() == 0 { a.resizing = false; a.changelog.clear() }
+            let previous_page = a.page
+            if code != OPENED || (a.page != .Connect && a.page != .Confirm) { handle(mut a, code, time) }
+            if previous_page != a.page || opening_worker(a) { a.changelog.clear() }
+            if (code == RESPONSE || code == METRICS_READY) && a.busy { continue }
+            if a.page == .Picker && (code == RESPONSE || code == TICK) { caption(a); continue }
+            if code == BUILD_EVENT && (a.page == .Picker || a.page == .Connect || a.page == .Confirm || a.page == .Details || a.page == .All) { caption(a); continue }
+            if code == OPENED || Mac.visible() == 1 {
+                render(a, time)
+                if code == OPENED { Mac.show() }
+            } else { caption(a) }
+        }
+        cancel_read(mut a)
+        Mac.watch("", 0, 0)
+        Mac.schedule(0)
+        Mac.clear()
+    }
+}

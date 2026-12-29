@@ -1,4 +1,4 @@
-// Inspect only the preview PID passed by measure.sh. A headless process
+// Inspect only the test PID passed by measure.sh. A headless process
 // would understate memory, so require a visible dashboard-sized window.
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
@@ -50,10 +50,10 @@ int main(int argc,const char **argv){ @autoreleasepool {
     if(argc==3){
         if(!AXIsProcessTrusted()){fprintf(stderr,"Accessibility access needed for navigation tests.\n");return 1;}
         NSString *button=@(argv[2]);
-        if(![@[@"Dashboard",@"All metrics",@"Activity history",@"Paid",@"Free"] containsObject:button])return 2;
+        if(![@[@"Dashboard",@"All metrics",@"Activity history",@"View all 5"] containsObject:button])return 2;
         id app=CFBridgingRelease(AXUIElementCreateApplication(pid));
         for(id window in attribute(app,kAXWindowsAttribute))if(press(window,button,0))return 0;
-        fprintf(stderr,"Could not press %s in preview.\n",argv[2]);return 1;
+        fprintf(stderr,"Could not press %s in test panel.\n",argv[2]);return 1;
     }
     if(!visible(pid) && AXIsProcessTrusted()){
         // Earlier versions tried to present before their status item attached.
@@ -63,7 +63,7 @@ int main(int argc,const char **argv){ @autoreleasepool {
         if(button)AXUIElementPerformAction((__bridge AXUIElementRef)button,kAXPressAction);
         for(int n=0;n<30 && !visible(pid);n++)[NSThread sleepForTimeInterval:.1];
     }
-    if(!visible(pid)){fprintf(stderr,"Preview window did not appear. Skipping measurements.\n");return 1;}
-    puts("Confirmed preview window on screen.");
+    if(!visible(pid)){fprintf(stderr,"Test window did not appear. Skipping measurements.\n");return 1;}
+    puts("Confirmed test window on screen.");
     return 0;
 }}

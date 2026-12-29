@@ -172,8 +172,11 @@ static void stopMonitoring(void){
     // The menu badge follows every monitored account, regardless of the
     // dashboard filter. Apply the scope before capping the history rows.
     [monitor showStatus:statusEntry(sorted,now) now:now];
-    if(showNames && historyScope.length)sorted=[sorted filteredArrayUsingPredicate:
-        [NSPredicate predicateWithFormat:@"account_id == %@",historyScope]];
+    if(showNames && historyScope.length){
+        NSMutableArray *filtered=[NSMutableArray new];
+        for(NSDictionary *row in sorted)if([row[@"account_id"] isEqual:historyScope])[filtered addObject:row];
+        sorted=filtered;
+    }
     if(sorted.count>160)sorted=[sorted subarrayWithRange:NSMakeRange(0,160)];
     if(showNames && !historyScope.length && errors){
         problem=[NSString stringWithFormat:@"Build checks failed for %ld of %lu accounts.",(long)errors,(unsigned long)members.count];
@@ -235,6 +238,7 @@ static void stopMonitoring(void){
         NSDictionary *entries=object(result)[@"builds"];
         for(NSString *tag in job[@"tags"]){
             NSString *name=_names[tag];
+            if(!name)continue;
             NSDictionary *build=object(entries[tag]);
             NSDictionary *row=buildEntry(name,build);
             if(!row){[_builds removeObjectForKey:name];continue;}
@@ -277,7 +281,13 @@ static void stopMonitoring(void){
     if(_problem.length){[self finish];return;}
     if(!_jobs.count && _due.count && remaining>0){
         NSString *name=_due.firstObject;[_due removeObjectAtIndex:0];
-        NSString *escaped=[name stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.alphanumericCharacterSet];
+        static NSCharacterSet *scriptChars;
+        if(!scriptChars){
+            NSMutableCharacterSet *set=[NSCharacterSet.alphanumericCharacterSet mutableCopy];
+            [set addCharactersInString:@"-_"];
+            scriptChars=[set copy];
+        }
+        NSString *escaped=[name stringByAddingPercentEncodingWithAllowedCharacters:scriptChars];
         [_jobs addObject:@{@"kind":@"deployment",@"name":name,@"path":[NSString stringWithFormat:@"/workers/scripts/%@/deployments?per_page=1",escaped]}];
         remaining--;
     }
@@ -341,13 +351,13 @@ void cloudy_scope(const void *p,size_t n) { @autoreleasepool {
 }}
 void cloudy_watch(const void *p,size_t n,int enabled,int automatic) { @autoreleasepool {
     stopMonitoring();
-    if(!enabled || mode!=0 || !n)return;
+    if(!enabled || capturing || !n)return;
     NSArray *connections=array([NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:p length:n] options:0 error:nil]);
     NSMutableArray *active=[NSMutableArray new];
     for(id entry in connections){
         NSDictionary *c=object(entry);
         NSString *accountID=field(c[@"id"]);
-        if(accountID.length!=32 || [accountID rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"].invertedSet].location!=NSNotFound)continue;
+        if(!isHex32(accountID))continue;
         BuildMonitor *m=[BuildMonitor new];m.account=accountID;m.label=field(c[@"name"]);
         m.key=[c[@"legacy"] isEqual:@YES]?@"analytics":accountID;m.automatic=automatic;
         [active addObject:m];

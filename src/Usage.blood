@@ -131,6 +131,7 @@ struct Worker {
 }
 struct Category { name: str, requests: f64 }
 struct Snapshot {
+    keys: KeyMetrics = KeyMetrics {}
     owner: u64 = 0
     included: u64 = 0
     truncated: bool = false

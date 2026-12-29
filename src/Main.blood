@@ -13,6 +13,9 @@ struct AccountState {
 }
 
 struct App {
+    metric: u64 = 0
+    metric_changed: bool = false
+    sql_ready: bool = false
     accounts: Vec<AccountState> = []
     // Scope is zero for All accounts, otherwise the one-based selection.
     scope: u64 = 0
@@ -41,8 +44,6 @@ struct App {
     busy: bool = false
     background: bool = false
     use_field: i32 = 0
-    preview: bool = false
-    preview_paid: bool = false
     account_tab: bool = false
     resizing: bool = false
     changelog: Vec<str> = []
@@ -76,15 +77,6 @@ fn displayed_range(a: App) -> i32 {
     if loading_activity(a) { a.pending.range } else { a.snapshot.range }
 }
 
-priv fn show_preview(mut a: App, range: i32, worker: str, now: i64) {
-    a.preview = true
-    a.error = ""
-    a.history = demo_history(now)
-    a.snapshot = sample(range, worker, now, a.preview_paid)
-    a.group_offset = 0
-    a.offset = 0
-}
-
 priv fn begin_read(mut a: App, i: u64) needs { Mac } {
     let c = a.profile.accounts[i]
     route_account(c, i)
@@ -98,9 +90,10 @@ priv fn begin_read(mut a: App, i: u64) needs { Mac } {
 }
 
 priv fn fetch(mut a: App, range: i32, worker: str, now: i64) needs { Mac } {
-    if a.preview {
-        show_preview(mut a, range, worker, now)
-        return
+    a.sql_ready = false
+    a.snapshot.keys.pending = false
+    if !worker.is_empty() {
+        Mac.worker_queries(a.profile.accounts[a.owner].id, worker_sql(worker, now, range, false), worker_sql(worker, now, range, true))
     }
     let connecting = a.page == .Connect && !a.background
     a.pending = Query { profile: Profile {}, now, range, worker: worker.clone() }
@@ -128,7 +121,7 @@ priv fn fetch(mut a: App, range: i32, worker: str, now: i64) needs { Mac } {
     }
 }
 
-priv fn reload(mut a: App, now: i64) needs { Mac } {
+fn reload(mut a: App, now: i64) needs { Mac } {
     let worker = a.snapshot.worker.clone()
     let range = a.snapshot.range
     fetch(mut a, range, worker, now)
@@ -209,7 +202,10 @@ fn accept(mut a: App, move snapshot: Snapshot) {
     let preserve = (a.page == .History || a.page == .All || a.page == .Picker) && snapshot.worker.is_empty() && a.snapshot.worker.is_empty()
     if !snapshot.worker.is_empty() && a.snapshot.worker.is_empty() {
         a.cache = std.mem.replace(mut a.snapshot, snapshot)
-    } else { a.snapshot = snapshot }
+    } else {
+        if snapshot.worker.is_empty() { a.cache = Snapshot {} }
+        a.snapshot = snapshot
+    }
     if a.snapshot.worker.is_empty() && a.offset >= a.snapshot.workers.len() { a.offset = 0 }
     if !preserve {
         a.page = if return_to_list { .All } else if keep_details || !a.snapshot.worker.is_empty() { .Details } else { .Overview }
@@ -249,7 +245,15 @@ priv fn finish_read(mut a: App, i: u64, move data: Snapshot, error: str, locked:
     a.recheck = false
     if a.use_field == 2 && a.profile.watch && data.now > 0 { Mac.poll() }
     a.use_field = 0
-    if data.now == 0 { a.error = error.clone(); return }
+    if data.now == 0 {
+        if !a.pending.worker.is_empty() { Mac.cancel() }
+        a.error = error.clone()
+        return
+    }
+    if !data.worker.is_empty() {
+        data.keys.pending = true
+        if a.sql_ready { apply_worker_metrics(mut data, read_mac(8), read_mac(9)) }
+    }
     if a.background { a.snapshot = data; return }
     accept(mut a, move data)
 }
@@ -349,8 +353,10 @@ priv fn save_settings(mut a: App, now: i64) needs { Mac } {
 
 // Discard interactive Keychain authorization with its originating read.
 // A later automatic refresh must always start without prompt permission.
-priv fn cancel_read(mut a: App) needs { Mac } {
+fn cancel_read(mut a: App) needs { Mac } {
     Mac.cancel()
+    a.sql_ready = false
+    a.snapshot.keys.pending = false
     a.busy = false
     a.background = false
     a.recheck = false
@@ -363,8 +369,6 @@ priv fn cancel_read(mut a: App) needs { Mac } {
 priv fn settings(mut a: App) needs { Mac } {
     cancel_read(mut a)
     Mac.clear()
-    if a.preview { a.snapshot = Snapshot {}; a.offset = 0; a.history = History {}; a.cache = Snapshot {} }
-    a.preview = false
     a.account_tab = false
     a.adding = false
     a.editing = false
@@ -443,6 +447,23 @@ priv fn disconnect(mut a: App, now: i64) needs { Mac } {
 }
 
 fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
+    a.metric_changed = false
+    if code == METRICS_READY {
+        if a.busy { a.sql_ready = true }
+        else if a.snapshot.keys.pending && !a.snapshot.worker.is_empty() {
+            apply_worker_metrics(mut a.snapshot, read_mac(8), read_mac(9))
+        }
+        return
+    }
+    if code >= METRIC && code < METRIC + 6 && a.page == .Details && !a.snapshot.worker.is_empty() {
+        let pick = (code - METRIC).to_u64()
+        if !loading_activity(a) && key_value(a.snapshot, pick) >= 0.0 &&
+            (pick == 0 || !a.snapshot.keys.series.is_empty()) {
+            a.metric_changed = a.metric != pick
+            a.metric = pick
+        }
+        return
+    }
     if code == DISMISS_NOTE { a.changelog.clear(); return }
     if code == TOGGLE_NOTE && (a.page == .Connect || a.page == .Confirm) {
         // Opening the bundled notes manually never changes the upgrade marker.
@@ -451,7 +472,7 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
         return
     }
     if code == UPDATE_EVENT || code == RESTART {
-        if code == RESTART && a.update == 1 && !a.preview && (a.page == .Overview || a.page == .Connect) {
+        if code == RESTART && a.update == 1 && (a.page == .Overview || a.page == .Connect) {
             Mac.restart()
         }
         a.update = Mac.update_status()
@@ -555,14 +576,12 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
                 }
                 a.snapshot = prev
                 a.page = if a.from_list { .All } else { .Overview }
-                if !a.preview && now - a.snapshot.now >= 60 && a.profile.refresh != 3 { reload(mut a, now) }
+                if now - a.snapshot.now >= 60 && a.profile.refresh != 3 { reload(mut a, now) }
                 return
             }
             fetch(mut a, range, "", now)
-            if a.preview { a.page = .Overview }
             return
         }
-        if a.preview { settings(mut a) }
         return
     }
     // The range selector remains interactive while a read is in flight.
@@ -618,12 +637,6 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
             Mac.appearance(a.draft.appearance)
         }
         if code == DISCONNECT { a.page = .Confirm; a.error = "" }
-        if code == PREVIEW && a.profile.account.is_empty() {
-            cancel_read(mut a)
-            Mac.clear()
-            a.page = .Overview
-            show_preview(mut a, ONE_DAY, "", now)
-        }
         if code == WATCH || code == WATCH + 1 { a.draft.watch = code == WATCH + 1 }
         if code >= INTERVAL && code <= INTERVAL + 3 { a.draft.refresh = code - INTERVAL }
         if code >= DISPLAY && code <= DISPLAY + 3 { a.draft.display = code - DISPLAY }
@@ -647,13 +660,13 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
         a.offset = 0
         return
     }
-    if code == REFRESH && !a.preview {
+    if code == REFRESH {
         a.recheck = true
         if access_needed(a) { a.use_field = 2 }
         else if a.profile.watch { Mac.poll() }
     }
     if code == REFRESH || code == TICK || code == OPENED {
-        if code == OPENED && (a.preview || cadence(a.profile.refresh) == 0 || now - a.snapshot.now < 60) { return }
+        if code == OPENED && (cadence(a.profile.refresh) == 0 || now - a.snapshot.now < 60) { return }
         if code == TICK && now - a.snapshot.now < 45 { return }
         reload(mut a, now)
     } else if code >= TAB && code < TAB + 4 {
@@ -678,13 +691,11 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
         if i < a.snapshot.workers.len() {
             a.tab = 0
             a.group_offset = 0
+            a.metric = 0
             a.owner = a.snapshot.workers[i].owner
             let name = a.snapshot.workers[i].name.clone()
             let range = a.snapshot.range
-            if a.preview {
-                a.cache = std.mem.replace(mut a.snapshot, sample(range, name, now, a.preview_paid))
-                a.page = .Details
-            } else { fetch(mut a, range, name, now) }
+            fetch(mut a, range, name, now)
         }
     } else if code == NEXT || code == PREVIOUS {
         if a.page == .History {
@@ -695,57 +706,5 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
             if code == NEXT && a.offset + step < worker_indices(a).len() { a.offset += step }
             if code == PREVIOUS && a.offset >= step { a.offset -= step }
         }
-    } else if code == PLAN || code == PLAN + 1 {
-        if a.preview { a.preview_paid = code == PLAN + 1; reload(mut a, now) }
-    }
-}
-
-pub fn main() {
-    provide { Mac, std.sys.Host } {
-        let mode = Mac.start()
-        let a = App {}
-        let now = seconds()
-        if mode == 2 { captures(mut a); return }
-        if mode == 1 {
-            a.page = .Overview
-            show_preview(mut a, ONE_DAY, "", now)
-        } else {
-            if Mac.upgraded() == 1 { a.changelog = release_lines(read_mac(6)) }
-            let p = saved_profile(read_mac(0))
-            if valid_profile(p) {
-                a.profile = p
-                Mac.appearance(a.profile.appearance)
-                a.page = .Overview
-                reset_accounts(mut a)
-                monitor_accounts(a)
-                Mac.schedule(cadence(a.profile.refresh))
-                reload(mut a, now)
-            }
-        }
-        if a.page == .Connect || a.preview || !a.changelog.is_empty() {
-            render(a, now)
-            Mac.show()
-            if !a.changelog.is_empty() { Mac.note_shown() }
-        } else { caption(a) }
-        loop {
-            let code = Mac.event()
-            if code == QUIT { break }
-            let time = seconds()
-            if code == OPENED && Mac.visible() == 0 { a.resizing = false; a.changelog.clear() }
-            let previous_page = a.page
-            if code != OPENED || (a.page != .Connect && a.page != .Confirm) { handle(mut a, code, time) }
-            if previous_page != a.page || opening_worker(a) || a.preview { a.changelog.clear() }
-            if code == RESPONSE && a.busy { continue }
-            if a.page == .Picker && (code == RESPONSE || code == TICK) { caption(a); continue }
-            if code == BUILD_EVENT && (a.page == .Picker || a.page == .Connect || a.page == .Confirm || a.page == .Details) { continue }
-            if code == OPENED || Mac.visible() == 1 {
-                render(a, time)
-                if code == OPENED { Mac.show() }
-            } else { caption(a) }
-        }
-        cancel_read(mut a)
-        Mac.watch("", 0, 0)
-        Mac.schedule(0)
-        Mac.clear()
     }
 }
