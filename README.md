@@ -1,12 +1,12 @@
 # Cloudy — Cloudflare Workers Monitor for macOS
 
-A read-only Cloudflare Workers monitor for the macOS menu bar. Cloudy runs on Apple silicon with macOS 15 or later. The Blood executable owns the app state, views, GraphQL and Analytics SQL queries, analytics parsing, and plan calculations. A native Objective-C bridge connects it to AppKit, URLSession, and Keychain.
+Check how many requests you have left, which Workers are returning errors, and whether your latest deploy is serving traffic. Cloudy runs in your Mac menu bar and uses read-only access to Cloudflare.
 
-[Download Cloudy for Apple silicon](https://github.com/rezaularif/Cloudy/releases/latest/download/Cloudy.dmg) · [Release notes](https://github.com/rezaularif/Cloudy/releases/latest)
+[Download Cloudy for Apple silicon](https://github.com/rezaularif/Cloudy/releases/latest/download/Cloudy.dmg) · macOS 15 or later · [Release notes](https://github.com/rezaularif/Cloudy/releases/latest)
 
-[![Cloudy in the macOS menu bar showing request usage, error rate and recent deployments](Design/Social/Cloudy-GitHub.jpg)](Design/Social/Cloudy-Feature-Tour@2x.jpg)
+[![Cloudy in the Mac menu bar showing requests left today, error rate, CPU time, and build status for each Worker](Design/Social/Cloudy-Menu-Bar@2x.jpg)](Design/Social/Cloudy-Tour@2x.jpg)
 
-[View the full tour of Workers metrics, deployments and Settings](Design/Social/Cloudy-Feature-Tour@2x.jpg)
+[View the full tour](Design/Social/Cloudy-Tour@2x.jpg) · [Multiple accounts](Design/Social/Product-Hunt/02-Multiple-accounts.png) · [Worker metrics](Design/Social/Product-Hunt/03-Worker-metrics.png) · [Builds and deployments](Design/Social/Product-Hunt/04-Build-status.png) · [Window size](Design/Social/Product-Hunt/06-Window-size.png)
 
 ## Start
 
@@ -87,6 +87,8 @@ Cloudy checks the account’s subscriptions at startup, when connecting credenti
 The password prompt is macOS checking whether this copy of Cloudy can read the saved item. An ad hoc signature changes when the app is rebuilt. Switching to the consistently signed version may require one more approval. Cloudy pauses automatic reads when authorization is needed. Click **Allow Keychain access** or the refresh arrow to retry. If you trust the installed copy, use **Always Allow** in the macOS dialog to remember it. **Allow** grants one read. Enter your login keychain password only in the system dialog. There is no need to create a new Cloudflare token when the existing one is valid. See [Apple's Keychain guide](https://support.apple.com/en-gb/guide/mac-help/kychn002/26/mac/26) and [code signing requirements](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements).
 
 ## Build and test
+
+The Blood executable owns the app state, views, GraphQL and Analytics SQL queries, analytics parsing, and plan calculations. A native Objective-C bridge connects it to AppKit, URLSession, and Keychain.
 
 Use Xcode command line tools and [Blood 0.0.25](https://blood-lang.org/). The toolchain is pinned in `package.blood`. Both scripts include `~/.blood/bin` in PATH. The build downloads the SHA-256 pinned Sparkle SDK to the user cache on first use. Python 3 packages the resources. The build converts the AVIF artwork to PNG with `sips` to reduce memory use when opening Cloudy. Install [rimage](https://github.com/SalOne22/rimage) to shrink the macOS icon and setup illustration further.
 
