@@ -148,3 +148,34 @@ test "Worker search, error order and returning snapshot" {
     accept(mut a, sample(ONE_DAY, "api-gateway", 1798460412, false))
     assert a.page == .Details && a.cache.workers.len() == 5 && a.cache.now == 1798460400
 }
+
+test "release notes ignore blank lines and show up to four changes" {
+    let a = App { page: .Overview }
+    a.changelog = release_lines(" \n\r\n ")
+    assert note_space(a, 400) == 0
+    a.changelog = release_lines(" One change. ")
+    assert a.changelog.len() == 1 && a.changelog[0] == "One change."
+    let short = note_space(a, 400)
+    a.changelog = release_lines("A\r\n B \n\nC\nD\nE")
+    assert a.changelog.len() == 4 && a.changelog[1] == "B" && a.changelog[3] == "D"
+    assert note_space(a, 400) == short + 3 * 19
+    assert note_space(a, 240) == 123
+}
+
+test "a staged update is available from the dashboard and disconnected setup" {
+    let a = App { page: .Overview }
+    assert !show_update(a)
+    a.update = 1
+    assert show_update(a)
+    a.update = 2
+    assert show_update(a)
+    a.page = .Connect
+    assert show_update(a)
+    a.profile.account = "00000000000000000000000000000001"
+    assert !show_update(a)
+    a.page = .Details
+    assert !show_update(a)
+    a.page = .Overview
+    a.preview = true
+    assert !show_update(a)
+}

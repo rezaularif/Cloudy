@@ -42,10 +42,8 @@ else
     plutil -remove SUFeedURL "$info"
     repo=''
 fi
-mkdir -p build/Assets
-cp Design/Assets/Badge.avif Design/Assets/Hero.avif build/Assets/
-cp Design/Motion/Cloudy-Refresh.json build/Assets/
-cp build/Assets/Badge.avif build/Assets/Hero.avif "$app/Contents/Resources/"
+sh tools/prepare-assets.sh
+cp build/Assets/Badge.png build/Assets/Hero.png "$app/Contents/Resources/"
 # Blood loads regular files only. Keep macOS framework symlinks out of its source input.
 mkdir -p "$stage/source/build"
 cp -R src macos package.blood "$stage/source/"

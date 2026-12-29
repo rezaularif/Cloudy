@@ -66,7 +66,11 @@ static NSDictionary *statusEntry(NSArray *rows,NSInteger now){
     return now-time<(p==Failed?1800:600)?row:nil;
 }
 @interface BuildMonitor : NSObject
-@property(copy) NSString *account;
+@property(copy) NSString *account,*key,*label;
+@property NSInteger completed;
+- (void)startNow;
+- (void)start;
+- (void)publish;
 @property(strong) NSURLSessionDataTask *request;
 @property(strong) NSTimer *poll,*expire;
 @property(strong) NSMutableDictionary *builds,*deploys,*checked;
@@ -77,8 +81,18 @@ static NSDictionary *statusEntry(NSArray *rows,NSInteger now){
 @property NSInteger catalogAt,lastCheck,lastFull,watchStarted;
 @property(copy) NSString *problem;
 @end
+// The first monitor owns the shared menu badge and its expiry timer.
 static BuildMonitor *monitor;
+static NSArray<BuildMonitor *> *monitors;
+static NSMutableArray<BuildMonitor *> *waiting;
+static NSInteger runningMonitors;
+static NSString *historyScope;
+static NSTimer *publishTimer;
+static void pumpMonitors(void);
+static BOOL isCurrent(BuildMonitor *m){return m==monitor || [monitors containsObject:m];}
 static void stopMonitoring(void){
+    for(BuildMonitor *m in monitors){[m.poll invalidate];[m.request cancel];}
+    [publishTimer invalidate];publishTimer=nil;waiting=nil;monitors=nil;runningMonitors=0;historyScope=nil;
     [monitor.expire invalidate];[monitor.poll invalidate];[monitor.request cancel];monitor=nil;activityData=nil;menuState(0,nil);
     [events removeObject:@(-4)];
 }
@@ -115,10 +129,11 @@ static void stopMonitoring(void){
         }];
         [NSRunLoop.mainRunLoop addTimer:_expire forMode:NSRunLoopCommonModes];
     }
-    menuState(state,state?[NSString stringWithFormat:@"%@ · %@",current[@"name"],phaseName(state)]:nil);
+    NSString *name=current[@"name"];
+    if(current[@"account"])name=[NSString stringWithFormat:@"%@ · %@",current[@"account"],name];
+    menuState(state,state?[NSString stringWithFormat:@"%@ · %@",name,phaseName(state)]:nil);
 }
-- (void)publish {
-    NSInteger now=(NSInteger)NSDate.date.timeIntervalSince1970;
+- (NSArray *)rows {
     NSMutableArray *rows=[NSMutableArray new];
     for(NSString *name in _builds) {
         NSDictionary *build=_builds[name],*deployed=_deploys[name];
@@ -127,23 +142,65 @@ static void stopMonitoring(void){
         [rows addObject:build];
     }
     [rows addObjectsFromArray:_deploys.allValues];
+    return rows;
+}
+- (void)publish {
+    NSInteger now=(NSInteger)NSDate.date.timeIntervalSince1970;
+    NSMutableArray *rows=[NSMutableArray new];
+    BOOL denied=NO,empty=YES;
+    NSInteger checked=0,errors=0;
+    NSString *problem=@"";
+    NSArray *members=monitors?:@[self];
+    BOOL showNames=members.count>1;
+    for(BuildMonitor *m in members){
+        BOOL visible=!historyScope.length || [m.account isEqual:historyScope];
+        if(m.problem.length){
+            if(visible){denied|=m.denied;problem=m.problem;errors++;}
+            continue;
+        }
+        if(visible){
+            if(!m.names || m.names.count)empty=NO;
+            if(m.names.count)checked=MAX(checked,m.completed);
+        }
+        for(NSDictionary *entry in m.rows){
+            if(!showNames){[rows addObject:entry];continue;}
+            NSMutableDictionary *row=entry.mutableCopy;row[@"account"]=m.label;row[@"account_id"]=m.account;
+            [rows addObject:row];
+        }
+    }
     NSArray *sorted=sortedEntries(rows);
-    [self showStatus:_problem.length?nil:statusEntry(sorted,now) now:now];
-    if(sorted.count>160) sorted=[sorted subarrayWithRange:NSMakeRange(0,160)];
-    // The scripts endpoint may silently filter every Worker out for a
-    // restricted token. Only a nonempty catalog can have a build check.
-    BOOL empty=_names && !_names.count && !_problem.length;
+    // The menu badge follows every monitored account, regardless of the
+    // dashboard filter. Apply the scope before capping the history rows.
+    [monitor showStatus:statusEntry(sorted,now) now:now];
+    if(showNames && historyScope.length)sorted=[sorted filteredArrayUsingPredicate:
+        [NSPredicate predicateWithFormat:@"account_id == %@",historyScope]];
+    if(sorted.count>160)sorted=[sorted subarrayWithRange:NSMakeRange(0,160)];
+    if(showNames && !historyScope.length && errors){
+        problem=[NSString stringWithFormat:@"Build checks failed for %ld of %lu accounts.",(long)errors,(unsigned long)members.count];
+        denied=NO;
+    }
     activityData=[NSJSONSerialization dataWithJSONObject:@{
-        @"rows":sorted,@"error":_problem?:@"",@"checked":@(_names.count && !_problem.length ? now : 0),
-        @"empty_catalog":@(empty),@"access_denied":@(_denied)
+        @"rows":sorted,@"error":problem,@"checked":@(checked),
+        @"empty_catalog":(empty && !errors ? @YES : @NO),@"access_denied":@(denied)
     } options:0 error:nil];
     if(![events containsObject:@(-4)])enqueue(-4);
 }
 - (void)finish {
     self.request=nil;_running=NO;[_jobs removeAllObjects];
-    [self publish];
+    _completed=_lastCheck;
+    if(monitors.count){
+        runningMonitors--;
+        pumpMonitors();
+    }
+    if(monitors.count<2)[self publish];
+    else if(!publishTimer)publishTimer=[NSTimer scheduledTimerWithTimeInterval:.15 repeats:NO block:^(NSTimer *t){
+        if(t!=publishTimer)return;
+        publishTimer=nil;[monitor publish];
+    }];
     if(!_automatic || _denied || _needsToken)return;
-    NSTimeInterval seconds=(_problem.length || !_names.count)?300:(iconState==Queued||iconState==Building)?15:60;
+    BOOL active=NO;
+    for(NSDictionary *row in _builds.allValues)if([row[@"state"] intValue]<=Building){active=YES;break;}
+    NSTimeInterval seconds=(_problem.length || !_names.count)?300:active?15:60;
     __weak BuildMonitor *weakSelf=self;
     _poll=[NSTimer scheduledTimerWithTimeInterval:seconds repeats:NO block:^(NSTimer *t){(void)t;[weakSelf start];}];
     _poll.tolerance=seconds*.1;
@@ -216,7 +273,7 @@ static void stopMonitoring(void){
     }
 }
 - (void)next:(NSData *)token remaining:(NSInteger)remaining {
-    if(monitor!=self)return;
+    if(!isCurrent(self))return;
     if(_problem.length){[self finish];return;}
     if(!_jobs.count && _due.count && remaining>0){
         NSString *name=_due.firstObject;[_due removeObjectAtIndex:0];
@@ -234,7 +291,7 @@ static void stopMonitoring(void){
         NSInteger code=error?0:((NSHTTPURLResponse *)response).statusCode;
         NSDictionary *data=code==200 && bytes.length && bytes.length<=8388608?object([NSJSONSerialization JSONObjectWithData:bytes options:0 error:nil]):nil;
         dispatch_async(dispatch_get_main_queue(),^{
-            if(monitor!=self)return;
+            if(!isCurrent(self))return;
             if(code==401){
                 self.needsToken=YES;
                 self.problem=@"Cloudflare rejected the token. Check it in Settings.";
@@ -251,28 +308,53 @@ static void stopMonitoring(void){
     [_request resume];
 }
 - (void)start {
-    if(_running||self!=monitor)return;
+    if(_running || !isCurrent(self) || [waiting containsObject:self])return;
+    [waiting addObject:self];pumpMonitors();
+}
+- (void)startNow {
     [_poll invalidate];_poll=nil;_running=YES;_denied=NO;_needsToken=NO;_problem=nil;
     _lastCheck=(NSInteger)NSDate.date.timeIntervalSince1970;
     if(!_names.count || _lastCheck-_catalogAt>=300)[_jobs addObject:@{@"path":@"/workers/scripts",@"kind":@"catalog"}];
     else [self queueBuilds];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
-        NSData *token=storedToken();
+        NSData *token=readToken(self.key);
         dispatch_async(dispatch_get_main_queue(),^{
-            if(monitor!=self)return;
+            if(!isCurrent(self))return;
             if(!token.length){self.needsToken=YES;self.problem=@"Refresh to allow Keychain access.";[self finish];return;}
             [self next:token remaining:5];
         });
     });
 }
 @end
+static void pumpMonitors(void){
+    // Bound both Keychain work and HTTP jobs across accounts.
+    while(waiting.count && runningMonitors<4){
+        BuildMonitor *next=waiting.firstObject;
+        [waiting removeObjectAtIndex:0];
+        runningMonitors++;
+        [next startNow];
+    }
+}
+void cloudy_scope(const void *p,size_t n) { @autoreleasepool {
+    historyScope=string(p,n);
+    if(monitors.count>1)[monitor publish];
+}}
 void cloudy_watch(const void *p,size_t n,int enabled,int automatic) { @autoreleasepool {
     stopMonitoring();
-    if(!enabled||mode!=0||n!=32)return;
-    NSString *accountID=string(p,n);
-    if([accountID rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"].invertedSet].location!=NSNotFound)return;
-    monitor=[BuildMonitor new];monitor.account=accountID;monitor.automatic=automatic;[monitor start];
+    if(!enabled || mode!=0 || !n)return;
+    NSArray *connections=array([NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:p length:n] options:0 error:nil]);
+    NSMutableArray *active=[NSMutableArray new];
+    for(id entry in connections){
+        NSDictionary *c=object(entry);
+        NSString *accountID=field(c[@"id"]);
+        if(accountID.length!=32 || [accountID rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"].invertedSet].location!=NSNotFound)continue;
+        BuildMonitor *m=[BuildMonitor new];m.account=accountID;m.label=field(c[@"name"]);
+        m.key=[c[@"legacy"] isEqual:@YES]?@"analytics":accountID;m.automatic=automatic;
+        [active addObject:m];
+    }
+    monitors=active;monitor=active.firstObject;waiting=[NSMutableArray new];
+    for(BuildMonitor *m in monitors)[m start];
 }}
 void cloudy_poll(void) { @autoreleasepool {
-    if(!monitor.running){monitor.catalogAt=0;[monitor start];}
+    for(BuildMonitor *m in monitors)if(!m.running){m.catalogAt=0;[m start];}
 }}

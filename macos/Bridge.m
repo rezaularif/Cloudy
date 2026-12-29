@@ -2,7 +2,7 @@
 #import <Security/Security.h>
 #import <ServiceManagement/ServiceManagement.h>
 
-static const CGFloat width=400;
+static CGFloat width=400;
 static CloudCanvas *root;
 static NSSearchField *search;
 static NSPanel *guide;
@@ -24,15 +24,15 @@ static NSSize panelSize;
 static CGFloat requestedScale=1;
 static void dismissPanel(void);
 static void placePanel(void);
-static NSTextField *account;
+static NSTextField *account, *accountName;
 static NSSecureTextField *secret;
 static BOOL editingSavedAccount;
 static NSTimer *timer;
 static NSURLSession *session;
-static NSURLSessionDataTask *task;
+static void takeResponse(void);
 static NSData *reply, *activityData;
 static NSInteger responseStatus;
-static NSUInteger generation;
+static _Atomic NSUInteger generation;
 static int mode, page=-1;
 #ifdef CLOUDY_TEST
 static NSString *keyService,*profileKey;
@@ -138,6 +138,7 @@ int cloudy_start(void) { @autoreleasepool {
         [b setAccessibilityLabel:@"Cloudy Workers monitor"];
     }
     NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    config.HTTPMaximumConnectionsPerHost=6;
     config.timeoutIntervalForRequest=20; config.timeoutIntervalForResource=35;
     config.URLCache=nil; config.HTTPCookieStorage=nil; config.URLCredentialStorage=nil;
     session=[NSURLSession sessionWithConfiguration:config delegate:host delegateQueue:nil];
@@ -150,7 +151,9 @@ int cloudy_visible(void) { return panel.visible; }
 int cloudy_event(void) {
     while (YES) { @autoreleasepool {
         if (events.count) {
-            int code=events.firstObject.intValue; [events removeObjectAtIndex:0]; return code;
+            int code=events.firstObject.intValue; [events removeObjectAtIndex:0];
+            if(code==-2)takeResponse();
+            return code;
         }
         NSEvent *event=[NSApp nextEventMatchingMask:NSEventMaskAny untilDate:NSDate.distantFuture inMode:NSDefaultRunLoopMode dequeue:YES];
         if (event.type==NSEventTypeKeyDown) {
@@ -219,7 +222,7 @@ void cloudy_show(void) { @autoreleasepool {
 }}
 static void removeLayout(void) {
     for(NSView *v in root.subviews.copy) {
-        if((page==0 && (v==secret || v==account)) || (page==4 && v==search)) continue;
+        if((page==0 && (v==secret || v==account || v==accountName)) || ((page==4 || page==6 || page==7 || page==5) && v==search)) continue;
         [v removeFromSuperview];
     }
     [root.strokes removeAllObjects];[root.readouts removeAllObjects];[root removeAllToolTips];
@@ -237,7 +240,11 @@ static CGFloat scaleFor(NSRect area) {
     return MIN(requestedScale,MAX(1,NSWidth(area)-12)/width);
 }
 void cloudy_window_size(int percent) {
+    width=400;
     requestedScale=(percent>=60 && percent<=140 && percent%20==0)?percent/100.0:1;
+}
+void cloudy_compact(int points) {
+    if(points==240 || points==320){width=points;requestedScale=1;}
 }
 int cloudy_available(void) { @autoreleasepool {
     NSRect area=availableFrame();
@@ -247,8 +254,8 @@ void cloudy_begin(int h,int newPage) { @autoreleasepool {
     BOOL changed=page!=newPage;
     if(changed) [root.window makeFirstResponder:nil];
     transitionPage=changed && page>=0 && mode!=2 && panel.visible;
+    if(changed){search=nil;[events removeObject:@(-5)];}
     page=newPage;removeLayout();
-    if(newPage!=4)search=nil;
     NSRect area=availableFrame();
     CGFloat panelScale=scaleFor(area);
     NSSize size=NSMakeSize(floor(width*panelScale),ceil(h*panelScale));
@@ -341,7 +348,12 @@ void cloudy_search(const void *ptr,size_t len,int y) { @autoreleasepool {
         search.placeholderString=@"Search Workers";search.stringValue=string(ptr,len);
         search.delegate=host;
     }
+    CGFloat inset=width<400?14:22;
+    search.frame=NSMakeRect(inset,y,width-2*inset,29);
     if(!search.superview)[root addSubview:search];
+}}
+void cloudy_search_hint(const void *s,size_t n) { @autoreleasepool {
+    search.placeholderString=string(s,n);
 }}
 static void target(NSControl *v,int code) {
     v.target=host;v.action=@selector(tap:);v.tag=code;v.enabled=code!=0;
@@ -458,6 +470,10 @@ void cloudy_button(const void *s,size_t n,int x,int y,int w,int h,int style,int 
     b.bordered=NO; b.style=style;b.title=string(s,n);
     if (style==1 && code) b.keyEquivalent=@"\r";
     if (code==1) b.toolTip=@"Quit Cloudy (⌘Q)";
+    if (code==116) {
+        b.toolTip=@"Show or hide release notes for this version";
+        [b setAccessibilityHelp:b.toolTip];
+    }
     if (style==6 && code) {
         b.toolTip=updates.version.length ? [NSString stringWithFormat:@"Install %@ and restart Cloudy",updates.version]
                                          : @"Install the update and restart Cloudy";
@@ -488,6 +504,10 @@ void cloudy_select(const void *s,size_t n,int x,int y,int w,int selected,int cod
     NSPopUpButton *v=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(x,y,w,26) pullsDown:NO];
     [v addItemsWithTitles:[string(s,n) componentsSeparatedByString:@"|"]];
     [v selectItemAtIndex:selected]; v.font=[NSFont systemFontOfSize:12];
+    if(code==82){
+        [v setAccessibilityLabel:@"Sort Workers by"];
+        if(w<100){v.bordered=NO;v.controlSize=NSControlSizeSmall;v.font=typeface(11,1);}
+    }
     if(code==85)[v setAccessibilityLabel:@"Appearance"];
     if(code==50)[v setAccessibilityLabel:@"Menu bar"];
     if(code==40)[v setAccessibilityLabel:@"Auto-refresh"];
@@ -498,6 +518,9 @@ void cloudy_plot(const double *p,size_t n,int x,int y,int w,int h,int64_t start,
     v.values=[NSData dataWithBytes:p length:n*sizeof(double)];v.start=start;v.step=step;v.hover=-1;
     [v setAccessibilityElement:YES];[v setAccessibilityRole:NSAccessibilityImageRole];
     [v setAccessibilityLabel:@"Requests over time, in UTC"];
+    // Keep the gradient in the existing canvas bitmap. Redrawing it in a
+    // scaled layer allocates large temporary surfaces on Retina displays.
+    [root.strokes addObject:^(BOOL dark){(void)dark;[v paintSeries];}];
     [root addSubview:v];
 }}
 
@@ -515,15 +538,26 @@ void cloudy_input(const void *s,size_t n,int y,int saved) { @autoreleasepool {
         configureField(secret,saved?@"Leave blank to use saved token":@"Paste a read-only token",@"Cloudflare API token");
         account.stringValue=string(s,n);
     }
+    account.editable=!saved;account.selectable=YES;
     account.frame=NSMakeRect(57,y+10,307,21);secret.frame=NSMakeRect(57,y+81,307,21);
     if (!account.superview) { [root addSubview:account]; [root addSubview:secret]; }
     if(saved==2 && (account.currentEditor || secret.currentEditor)) [panel makeFirstResponder:nil];
     account.hidden=secret.hidden=saved==2;
     account.nextKeyView=secret;
 }}
+void cloudy_name_field(const void *s,size_t n,int y) { @autoreleasepool {
+    if(!accountName){
+        accountName=[NSTextField new];
+        configureField(accountName,@"Optional name",@"Account name");
+        accountName.stringValue=string(s,n);
+    }
+    accountName.frame=NSMakeRect(36,y+10,328,21);
+    if(!accountName.superview)[root addSubview:accountName];
+    accountName.nextKeyView=account;
+}}
 void cloudy_clear(void) { @autoreleasepool {
     secret.stringValue=@"";[secret removeFromSuperview]; [account removeFromSuperview];
-    secret=nil;account=nil;
+    [accountName removeFromSuperview];accountName=nil;secret=nil;account=nil;
 }}
 int64_t cloudy_read(int which, void *p,size_t n) { @autoreleasepool {
     if (which==5 || which==6) {
@@ -537,6 +571,7 @@ int64_t cloudy_read(int which, void *p,size_t n) { @autoreleasepool {
     NSData *data=which==0 ? [NSUserDefaults.standardUserDefaults dataForKey:profileKey] :
         which==1 ? [account.stringValue dataUsingEncoding:NSUTF8StringEncoding] :
         which==3 ? [search.stringValue dataUsingEncoding:NSUTF8StringEncoding] :
+        which==7 ? [accountName.stringValue dataUsingEncoding:NSUTF8StringEncoding] :
         which==4 ? activityData : reply;
     if (n && n==data.length) {
         memcpy(p,data.bytes,n);
@@ -563,4 +598,5 @@ void cloudy_link(const void *url,size_t n) { @autoreleasepool {
 #include "Guide.h"
 #include "Startup.h"
 #include "Settings.h"
+#include "Accounts.h"
 #include "Capture.h"

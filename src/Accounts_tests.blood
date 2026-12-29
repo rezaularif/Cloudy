@@ -1,0 +1,71 @@
+namespace cloudy
+
+test "upgrade keeps one legacy slot and independent account keys" {
+    let p = saved_profile(r#"{"account":"0123456789ABCDEF0123456789ABCDEF","watch":true,"window_percent":80}"#)
+    assert valid_profile(p) && p.accounts.len() == 1
+    assert p.accounts[0].legacy && p.accounts[0].name == "Account 1"
+    let second = "00000000000000000000000000000002"
+    assert connection_error(p, p.account, "Duplicate", 1).contains("Already connected")
+    assert connection_error(p, second, "account 1", 1).contains("different name")
+    assert connection_error(p, second, "Work", 0).contains("Add account")
+    assert connection_label(p, "  ", 1) == "Account 2"
+    p.accounts.push(Connection { id: second, name: "Work", pinned: true })
+    let copy = saved_profile(std.json.encode(p))
+    assert valid_profile(copy) && copy.accounts.len() == 2
+    assert copy.accounts[1].pinned && !copy.accounts[1].legacy && copy.window_percent == 80
+    copy.accounts[1].legacy = true
+    assert !valid_profile(copy)
+    copy.accounts[1].legacy = false
+    copy.accounts[1].id = copy.account.clone()
+    assert !valid_profile(copy)
+}
+
+test "account totals preserve identity and do not combine percentiles or billing" {
+    let now: i64 = 1798460400
+    let a = App { page: .All }
+    a.profile.accounts = [Connection { id: "0123456789abcdef0123456789abcdef", name: "Work" },
+        Connection { id: "1123456789abcdef0123456789abcdef", name: "Personal", pinned: true }]
+    reset_accounts(mut a)
+    let free = sample(ONE_DAY, "", now, false)
+    let paid = sample(ONE_DAY, "", now, true)
+    collect(mut a.snapshot, free, 1)
+    collect(mut a.snapshot, paid, 0)
+    rank_workers(mut a.snapshot)
+    assert a.snapshot.included == 2 && a.snapshot.workers.len() == 10
+    assert a.snapshot.stats.requests == paid.stats.requests + free.stats.requests
+    assert a.snapshot.stats.errors == paid.stats.errors + free.stats.errors
+    assert a.snapshot.points[7] == paid.points[7] + free.points[7]
+    assert a.snapshot.usage.requests == 0.0 && a.snapshot.stats.p99 == 0.0
+    assert a.snapshot.plan.kind == PLAN_UNKNOWN
+    a.filter = "api-gateway"
+    let result = worker_indices(a)
+    assert result.len() == 2
+    assert a.snapshot.workers[result[0]].owner == 0 && a.snapshot.workers[result[1]].owner == 1
+    a.filter = " personal "
+    assert worker_indices(a).len() == 5
+    assert directory_rows(a, true)[0].index == 1
+    a.search = "1123"
+    assert directory_rows(a, false).len() == 1 && directory_rows(a, false)[0].name == "Personal"
+    a.history.rows = [Change { account: "Work", name: "api", state: 2, at: now },
+        Change { account: "Personal", name: "api", state: 4, at: now }]
+    assert history_indices(a).len() == 1 && history_indices(a)[0] == 1
+}
+
+test "a Worker success does not discard another account's Keychain retry" {
+    let a = App { page: .All }
+    a.profile.accounts = [Connection { id: "0123456789abcdef0123456789abcdef", name: "Personal" },
+        Connection { id: "1123456789abcdef0123456789abcdef", name: "Work" }]
+    reset_accounts(mut a)
+    a.accounts[1].locked = true
+    a.snapshot = Snapshot { now: 20, included: 1 }
+    assert access_needed(a)
+    accept(mut a, Snapshot { owner: 0, now: 22, worker: "api" })
+    assert !access_needed(a)
+    a.snapshot = std.mem.replace(mut a.cache, Snapshot {})
+    assert access_needed(a)
+    assert access_mode(a, 1) == 0
+    a.recheck = true
+    assert access_mode(a, 1) == 2 && access_mode(a, 0) == 0
+    a.scope = 1
+    assert !access_needed(a)
+}

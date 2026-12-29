@@ -1,0 +1,186 @@
+namespace cloudy
+
+fn multiple(a: App) -> bool { a.profile.accounts.len() > 1 }
+fn combined(a: App) -> bool { multiple(a) && a.scope == 0 }
+fn scoped_index(a: App) -> u64 { if a.scope == 0 { 0 } else { a.scope - 1 } }
+
+fn route_account(c: Connection, slot: u64) needs { Mac } {
+    Mac.route(if c.legacy { "analytics" } else { c.id.clone() }, slot.to_i32())
+}
+
+fn scope_history(a: App) needs { Mac } {
+    if a.scope == 0 { Mac.scope("") }
+    else { Mac.scope(a.profile.accounts[a.scope - 1].id) }
+}
+
+fn monitor_accounts(a: App) needs { Mac } {
+    Mac.watch(std.json.encode(a.profile.accounts), if a.profile.watch { 1 } else { 0 }, if a.profile.refresh == 3 { 0 } else { 1 })
+    scope_history(a)
+}
+
+fn reset_accounts(mut a: App) {
+    a.accounts.clear()
+    for _ in 0..a.profile.accounts.len() { a.accounts.push(AccountState {}) }
+    a.scope = 0
+    a.owner = 0
+    a.offset = 0
+    a.history_offset = 0
+    a.filter = ""
+    a.search = ""
+    a.cache = Snapshot {}
+    a.snapshot = Snapshot {}
+    a.history = History {}
+}
+
+fn owner_name(a: App, index: u64) -> str {
+    if index >= a.profile.accounts.len() { return "" }
+    a.profile.accounts[index].name.clone()
+}
+
+fn connection_label(p: Profile, name: str, index: u64) -> str {
+    if !name.trim().is_empty() { return name.trim().clone() }
+    let n = index + 1
+    loop {
+        let label = "Account $n"
+        let taken = for i in 0..p.accounts.len() {
+            if i != index && std.text.ascii_lower_str(p.accounts[i].name) == std.text.ascii_lower_str(label) { break true }
+        } else { false }
+        if !taken { return label }
+        n += 1
+    }
+}
+
+fn connection_error(p: Profile, id: str, name: str, index: u64) -> str {
+    if !valid_account(id) { return "Enter the 32-character account ID from Cloudflare." }
+    if index < p.accounts.len() && id != p.accounts[index].id {
+        return "Use Add account to connect a different account ID."
+    }
+    if name.len() > 64 || name.contains("\n") || name.contains("\r") {
+        return "Use a shorter name on a single line."
+    }
+    for i in 0..p.accounts.len() {
+        if index == i { continue }
+        let c = p.accounts[i]
+        if id == c.id { return "Already connected as ${c.name}." }
+        if std.text.ascii_lower_str(name) == std.text.ascii_lower_str(c.name) {
+            return "Choose a different name. That name is already in use."
+        }
+    }
+    ""
+}
+
+fn collect(mut all: Snapshot, part: Snapshot, owner: u64) {
+    // Only additive metrics have a meaningful combined value. Subscription
+    // periods, percentiles and quotas stay with the individual account.
+    if all.included == 0 {
+        all.now = part.now
+        all.range = part.range
+        all.points = Vec.filled<f64>(part.points.len(), 0.0)
+        all.recent = 0.0
+        all.detailed = false
+        all.has_cpu = false
+    }
+    all.included += 1
+    all.stats.requests += part.stats.requests
+    all.stats.errors += part.stats.errors
+    all.stats.subrequests += part.stats.subrequests
+    if all.recent >= 0.0 && part.recent >= 0.0 { all.recent += part.recent }
+    else { all.recent = -1.0 }
+    for i in 0..std.num.min(all.points.len(), part.points.len()) { all.points[i] += part.points[i] }
+    if part.workers.len() >= 1000 { all.truncated = true }
+    for w in part.workers {
+        let row = w.clone()
+        row.owner = owner
+        all.workers.push(row)
+    }
+}
+
+fn rank_workers(mut s: Snapshot) {
+    s.workers.sort_by { x, y =>
+        if x.stats.requests > y.stats.requests { .Less }
+        else if x.stats.requests < y.stats.requests { .Greater }
+        else if x.owner != y.owner { x.owner.cmp(y.owner) }
+        else { x.name.cmp(y.name) }
+    }
+}
+
+fn worker_step(a: App) -> u64 {
+    if !multiple(a) { return 10 }
+    match a.profile.window_percent { 60 => 6, 80 => 8, _ => 10 }
+}
+
+fn history_indices(a: App) -> Vec<u64> {
+    let indices: Vec<u64> = []
+    let query = std.text.ascii_lower_str(a.filter.trim())
+    for i in 0..a.history.rows.len() {
+        let r = a.history.rows[i]
+        if query.is_empty() || std.text.ascii_lower_str(r.name).contains(query) ||
+            std.text.ascii_lower_str(r.account).contains(query) { indices.push(i) }
+    }
+    indices
+}
+
+@derive(std.Json)
+struct DirectoryRow {
+    index: u64
+    name: str
+    meta: str
+    suffix: str
+    selected: bool
+    issue: bool
+    section: str = ""
+}
+
+fn directory_rows(a: App, picker: bool) -> Vec<DirectoryRow> {
+    let rows: Vec<DirectoryRow> = []
+    let search = std.text.ascii_lower_str(a.search.trim())
+    for i in 0..a.profile.accounts.len() {
+        let c = a.profile.accounts[i]
+        if !search.is_empty() && !std.text.ascii_lower_str(c.name).contains(search) && !c.id.contains(search) { continue }
+        let state = a.accounts[i]
+        let plan = match state.plan.kind { PLAN_FREE => "Free", PLAN_PAID => "Paid", _ => "Analytics" }
+        let issue = !state.issue.is_empty()
+        let noun = if state.count == 1 { "Worker" } else { "Workers" }
+        let meta = if issue { "Check connection" } else if state.plan.checked == 0 { "Awaiting refresh" }
+            else { "$plan · ${state.count} $noun" }
+        rows.push(DirectoryRow { index: i, name: c.name.clone(), meta, issue, selected: picker && a.scope == i + 1,
+            suffix: "•••• ${c.id[28..32]}" })
+    }
+    rows.sort_by { x, y =>
+        if picker {
+            let left = a.profile.accounts[x.index].pinned
+            let right = a.profile.accounts[y.index].pinned
+            if left != right { if left { .Less } else { .Greater } }
+            else if left { x.index.cmp(y.index) }
+            else { x.name.cmp(y.name) }
+        } else if x.issue != y.issue { if x.issue { .Less } else { .Greater } }
+        else { x.index.cmp(y.index) }
+    }
+    if picker && !rows.is_empty() && a.profile.accounts[rows[0].index].pinned {
+        rows[0].section = "Pinned"
+        for row in mut rows {
+            if !a.profile.accounts[row.index].pinned { row.section = "Other accounts"; break }
+        }
+    }
+    rows
+}
+
+fn directory_count(a: App) -> u64 {
+    let n: u64 = 0
+    for state in a.accounts { if state.issue.is_empty() { n += state.count } }
+    n
+}
+
+// Authorize only the specific locked connections targeted by a manual read.
+// A successful detail request must not clear the state of a different key.
+fn access_needed(a: App) -> bool {
+    if a.accounts.is_empty() { return false }
+    if !a.snapshot.worker.is_empty() { return a.accounts[a.snapshot.owner].locked }
+    if !combined(a) { return a.accounts[scoped_index(a)].locked }
+    for state in a.accounts { if state.locked { return true } }
+    false
+}
+
+fn access_mode(a: App, i: u64) -> i32 {
+    if a.recheck && a.accounts[i].locked { 2 } else { 0 }
+}

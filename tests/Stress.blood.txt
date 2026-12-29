@@ -1,0 +1,339 @@
+namespace cloudy
+
+priv fn expect(ok: bool, label: str) needs { Mac } {
+    Mac.expect(if ok { 1 } else { 0 }, label)
+}
+
+priv fn drain(mut a: App, now: i64) needs { Mac } {
+    while a.busy {
+        Mac.fixture(13)
+        let event = Mac.event()
+        handle(mut a, event, now)
+    }
+}
+
+priv fn picture(a: App, now: i64, name: str) needs { Mac } {
+    Mac.fixture(1)
+    render(a, now)
+    Mac.capture(name)
+    Mac.fixture(2)
+}
+
+fn stress(mut a: App) needs { Mac, std.sys.Host } {
+    let now: i64 = 1798460400
+    Mac.fixture(0)
+    a.profile = saved_profile(read_mac(0))
+    expect(valid_profile(a.profile) && a.profile.accounts.len() == 34, "seed profile")
+    reset_accounts(mut a)
+    a.page = .Overview
+    handle(mut a, REFRESH, now)
+    handle(mut a, PICKER, now)
+    handle(mut a, BACK, now)
+    expect(a.busy && a.page == .Overview, "Back preserves startup refresh")
+    handle(mut a, PICKER, now)
+    drain(mut a, now)
+    expect(a.page == .Picker && a.snapshot.now == now, "startup refresh stays in picker")
+    handle(mut a, ALL_ACCOUNTS, now)
+    expect(!a.busy && a.page == .Overview, "select current scope")
+    expect(a.snapshot.included == 34 && a.snapshot.workers.len() == 684, "34 accounts / 684 Workers")
+    expect(a.accounts[2].level == 1 && a.accounts[0].level == 0, "per-account fallback")
+    if Mac.live() == 1 {
+        for step in 0..5 {
+            let percent = 60 + step.to_i32() * 20
+            a.profile.window_percent = percent
+            render(a, now)
+            Mac.measure_window(percent * 4)
+            if percent == 140 { Mac.fixture(12) }
+            handle(mut a, LIST, now)
+            render(a, now)
+            Mac.measure_window(percent * 4)
+            handle(mut a, BACK, now)
+        }
+        a.profile.window_percent = 100
+        handle(mut a, PICKER, now)
+        render(a, now)
+        Mac.measure_window(400)
+        handle(mut a, MANAGE, now)
+        render(a, now)
+        Mac.measure_window(400)
+        handle(mut a, BACK, now)
+        render(a, now)
+        Mac.measure_window(400)
+        Mac.fixture(12)
+        Mac.fixture(5)
+        return
+    }
+    let baseline = a.snapshot.stats.requests
+    handle(mut a, PICKER, now)
+    a.profile.refresh = 1
+    handle(mut a, TICK, now + 60)
+    expect(a.busy, "timer reads while the picker is open")
+    drain(mut a, now + 60)
+    expect(a.page == .Picker && a.snapshot.now == now + 60, "picker refresh retains selection")
+    handle(mut a, OPENED, now + 121)
+    drain(mut a, now + 121)
+    expect(a.page == .Picker && a.snapshot.now == now + 121, "picker refresh on reopen")
+    a.profile.refresh = 3
+    handle(mut a, BACK, now)
+    handle(mut a, LIST, now)
+    a.accounts[12].locked = true
+    handle(mut a, REFRESH, now)
+    expect(access_mode(a, 12) == 2, "manual authorization")
+    handle(mut a, BACK, now)
+    expect(!a.busy && !a.recheck && a.use_field == 0 && access_mode(a, 12) == 0, "Back drops interactive access")
+    handle(mut a, TICK, now + 181)
+    expect(a.busy && access_mode(a, 12) == 0, "automatic refresh stays non-interactive")
+    drain(mut a, now + 181)
+    a.accounts[12].locked = true
+    handle(mut a, REFRESH, now)
+    handle(mut a, RANGE, now)
+    handle(mut a, RANGE + ONE_DAY, now)
+    expect(!a.busy && !a.recheck && a.use_field == 0 && access_mode(a, 12) == 0, "range cancellation drops interactive access")
+    Mac.fixture(16)
+    handle(mut a, HISTORY, now)
+    handle(mut a, PICKER, now)
+    handle(mut a, SELECT_ACCOUNT + 18, now)
+    drain(mut a, now)
+    expect(a.page == .History && a.snapshot.now == 0 && !a.error.is_empty(), "history survives analytics denial")
+    a.profile.watch = true
+    a.history = History { checked: now, rows: [Change { account: owner_name(a, 18), name: "api-gateway", state: 3, at: now - 23 }] }
+    picture(a, now, "MultiHistory")
+    Mac.fixture(14)
+    a.profile.watch = false
+    handle(mut a, BACK, now)
+    expect(a.page == .Overview && !a.error.is_empty(), "return to scoped analytics error")
+    Mac.fixture(15)
+    handle(mut a, PICKER, now)
+    handle(mut a, ALL_ACCOUNTS, now)
+    drain(mut a, now)
+    expect(a.snapshot.stats.requests == baseline, "restore all accounts after history error")
+    let begin = std.time.wall_ns()
+    for _ in 0..100 { render(a, now) }
+    let dash = std.time.wall_ns()
+    a.page = .All
+    for _ in 0..100 { render(a, now) }
+    let list = std.time.wall_ns()
+    a.filter = "api-gateway"
+    for _ in 0..100 { render(a, now) }
+    let search = std.time.wall_ns()
+    expect(worker_indices(a).len() == 34, "same script on 34 accounts")
+    a.filter = ""
+    a.page = .Overview
+    handle(mut a, PICKER, now)
+    for _ in 0..100 { render(a, now) }
+    let picker = std.time.wall_ns()
+    std.sys.Stdio.eprintln("100 passes each, mean us: dashboard=${(dash-begin)/100000} list=${(list-dash)/100000} search=${(search-list)/100000} picker=${(picker-search)/100000}")
+    handle(mut a, BACK, now)
+    Mac.fixture(6)
+    for idx in 0..5 {
+        let scale = 60 + idx.to_i32() * 20
+        a.profile.window_percent = scale
+        picture(a, now, "Multi-$scale")
+        a.update = 1
+        picture(a, now, "MultiUpdate-$scale")
+        Mac.fixture(20)
+        a.update = 2
+        picture(a, now, "MultiUpdating-$scale")
+        Mac.fixture(21)
+        a.update = 0
+        Mac.fixture(1)
+        a.changelog = release_lines(read_mac(6))
+        expect(a.changelog.len() == 4, "four release notes")
+        picture(a, now, "MultiWhatsNew-$scale")
+        handle(mut a, DISMISS_NOTE, now)
+        expect(a.changelog.is_empty() && a.page == .Overview, "dismiss notes without changing scope")
+        handle(mut a, PICKER, now)
+        picture(a, now, "Picker-$scale")
+        handle(mut a, MANAGE, now)
+        picture(a, now, "Accounts-$scale")
+        Mac.fixture(1)
+        handle(mut a, TOGGLE_NOTE, now)
+        expect(a.changelog.len() == 4 && a.account_tab, "reopen release notes from account settings")
+        picture(a, now, "AccountsNotes-$scale")
+        Mac.fixture(22)
+        handle(mut a, TOGGLE_NOTE, now)
+        expect(a.changelog.is_empty() && a.account_tab, "hide notes without leaving account settings")
+        handle(mut a, BACK, now)
+        handle(mut a, LIST, now)
+        picture(a, now, "Directory-$scale")
+        let step = worker_step(a)
+        let pages = (684 + step - 1) / step
+        for _ in 1..pages {
+            handle(mut a, NEXT, now)
+            render(a, now)
+        }
+        expect(a.offset == (pages - 1) * step, "last Worker page")
+        for _ in 1..pages { handle(mut a, PREVIOUS, now) }
+        expect(a.offset == 0, "return to first page")
+        handle(mut a, BACK, now)
+    }
+    a.profile.window_percent = 100
+    Mac.fixture(6)
+    handle(mut a, LIST, now)
+    render(a, now)
+    Mac.fixture(7)
+    handle(mut a, FILTER, now)
+    expect(worker_indices(a).len() == 24, "search by account")
+    handle(mut a, WORKER, now)
+    drain(mut a, now)
+    expect(a.page == .Details && a.snapshot.owner == 1 && a.snapshot.worker == "api-gateway", "correct Worker owner")
+    picture(a, now, "MultiDetail")
+    handle(mut a, BACK, now)
+    expect(a.page == .All && a.snapshot.included == 34 && worker_indices(a).len() == 24, "restore search and combined snapshot")
+    handle(mut a, PICKER, now)
+    handle(mut a, SELECT_ACCOUNT + 1, now)
+    drain(mut a, now)
+    expect(a.page == .All && a.scope == 2 && a.snapshot.workers.len() == 24, "filtered Worker directory")
+    handle(mut a, BACK, now)
+    picture(a, now, "MultiScoped")
+    for idx in 0..5 {
+        let scale = 60 + idx.to_i32() * 20
+        a.profile.window_percent = scale
+        picture(a, now, "Personal-$scale")
+    }
+    a.profile.window_percent = 100
+    handle(mut a, PICKER, now)
+    handle(mut a, ALL_ACCOUNTS, now)
+    drain(mut a, now)
+    expect(a.snapshot.stats.requests == baseline, "return to combined view")
+    for i in 0..80 { handle(mut a, RANGE + (i % 4).to_i32(), now) }
+    drain(mut a, now)
+    expect(a.snapshot.range == ONE_WEEK && a.snapshot.included == 34, "rapid range cancellation")
+    Mac.fixture(16)
+    handle(mut a, REFRESH, now)
+    drain(mut a, now)
+    expect(a.snapshot.included == 33 && !a.accounts[18].issue.is_empty(), "isolate one 403")
+    picture(a, now, "MultiPartial")
+    Mac.fixture(17)
+    handle(mut a, REFRESH, now)
+    drain(mut a, now)
+    expect(a.snapshot.included == 33 && !a.error.is_empty(), "preserve last good results on full outage")
+    Mac.fixture(15)
+    handle(mut a, REFRESH, now)
+    drain(mut a, now)
+    expect(a.snapshot.included == 34 && a.error.is_empty(), "recovery")
+    handle(mut a, MANAGE, now)
+    handle(mut a, ADD_ACCOUNT, now)
+    render(a, now)
+    Mac.fixture(3)
+    picture(a, now, "MultiAdd")
+    Mac.fixture(1)
+    handle(mut a, TOGGLE_NOTE, now)
+    picture(a, now, "AddNotes")
+    handle(mut a, DISMISS_NOTE, now)
+    expect(a.changelog.is_empty() && read_mac(7) == "Studio", "notes preserve unfinished account edits")
+    Mac.fixture(8)
+    handle(mut a, CONNECT, now)
+    expect(!a.busy && a.error.contains("Already connected"), "duplicate ID")
+    Mac.fixture(9)
+    Mac.fixture(10)
+    handle(mut a, CONNECT, now)
+    expect(!a.busy && a.error.contains("already in use"), "duplicate name")
+    Mac.fixture(11)
+    handle(mut a, CONNECT, now)
+    drain(mut a, now)
+    expect(a.snapshot.included == 35 && a.profile.accounts[34].name == "Studio", "connect a new account")
+    handle(mut a, MANAGE, now)
+    handle(mut a, SELECT_ACCOUNT + 34, now)
+    render(a, now)
+    Mac.fixture(4)
+    handle(mut a, PIN, now)
+    picture(a, now, "MultiEdit")
+    handle(mut a, CONNECT, now)
+    let saved = saved_profile(read_mac(0))
+    expect(saved.accounts[34].pinned && saved.accounts[34].name == "Renamed studio", "rename and pin")
+    handle(mut a, MANAGE, now)
+    handle(mut a, SELECT_ACCOUNT + 34, now)
+    handle(mut a, DISCONNECT, now)
+    picture(a, now, "MultiDisconnect")
+    handle(mut a, CONFIRM, now)
+    drain(mut a, now)
+    expect(a.snapshot.included == 34 && saved_profile(read_mac(0)).accounts.len() == 34, "remove only selected connection")
+    for pass in 0..5 {
+        for _ in 0..4 {
+            handle(mut a, REFRESH, now)
+            drain(mut a, now)
+            expect(a.snapshot.stats.requests == baseline && a.snapshot.workers.len() == 684, "repeat refresh totals")
+        }
+        Mac.fixture(6)
+    }
+    // Browse a specific account whose builds fell outside the 160-row cap.
+    Mac.fixture(16)
+    a.profile.watch = true
+    monitor_accounts(a)
+    Mac.fixture(19)
+    handle(mut a, BUILD_EVENT, now)
+    std.sys.Stdio.eprintln("Combined history: rows=${a.history.rows.len()}, error=${a.history.error}")
+    expect(a.history.rows.len() == 160 && !a.history.error.is_empty(), "capped combined history with denied account")
+    a.scope = 34
+    scope_history(a)
+    handle(mut a, BUILD_EVENT, now)
+    expect(a.history.rows.len() == 16 && a.history.error.is_empty(), "scope before history cap")
+    for r in a.history.rows { expect(r.account_id == a.profile.accounts[33].id, "isolated build rows") }
+    a.scope = 0
+    a.profile.watch = false
+    monitor_accounts(a)
+    // Exercise the per-account API ceiling without 34,000 separate requests.
+    let large = Snapshot {}
+    let source = Snapshot { now, range: ONE_DAY }
+    for i in 0..1000 { source.workers.push(Worker { name: "edge-route-$i", stats: Metrics { requests: i.to_f64(), errors: (i % 19).to_f64() } }) }
+    let start = std.time.wall_ns()
+    for i in 0..34 { collect(mut large, source, i) }
+    rank_workers(mut large)
+    let merged = std.time.wall_ns()
+    expect(large.workers.len() == 34000 && large.truncated, "34,000 rows with incomplete flag")
+    a.snapshot = large
+    a.page = .All
+    a.filter = "Personal"
+    a.by_error = true
+    for _ in 0..20 { expect(worker_indices(a).len() == 1000, "large search and error ranking") }
+    let filtered = std.time.wall_ns()
+    a.filter = ""
+    for _ in 0..10 { expect(worker_indices(a).len() == 34000, "large error ranking") }
+    let sorted = std.time.wall_ns()
+    std.sys.Stdio.eprintln("34,000 Workers: merge_us=${(merged-start)/1000}, filtered_sort_us=${(filtered-merged)/20000}, global_error_sort_us=${(sorted-filtered)/10000}")
+    Mac.fixture(6)
+
+    // Exercise the actual upgrade path from a legacy, single-account profile.
+    a = App {}
+    a.profile = saved_profile(r#"{"account":"00000000000000000000000000000001","window_percent":80,"refresh":3}"#)
+    reset_accounts(mut a)
+    a.page = .Overview
+    handle(mut a, REFRESH, now)
+    drain(mut a, now)
+    expect(!multiple(a) && a.snapshot.workers.len() == 128, "original connection")
+    handle(mut a, OPTIONS, now)
+    render(a, now)
+    handle(mut a, ACCOUNT_TAB, now)
+    picture(a, now, "SingleSettings")
+    handle(mut a, ADD_ACCOUNT, now)
+    render(a, now)
+    Mac.fixture(3)
+    handle(mut a, CANCEL_EDIT, now)
+    render(a, now)
+    expect(!a.editing && read_mac(1) == a.profile.account && Mac.validate_token() == 0, "cancel restores single settings")
+    handle(mut a, ADD_ACCOUNT, now)
+    render(a, now)
+    Mac.fixture(3)
+    Mac.fixture(18)
+    handle(mut a, CONNECT, now)
+    drain(mut a, now)
+    let upgraded = saved_profile(read_mac(0))
+    expect(valid_profile(upgraded) && upgraded.accounts[0].legacy && upgraded.window_percent == 80, "upgrade keeps preferences")
+    expect(upgraded.accounts[1].name == "Account 2" && combined(a) && a.snapshot.included == 2, "blank name and default scope")
+    picture(a, now, "TwoAccounts")
+    handle(mut a, MANAGE, now)
+    handle(mut a, SELECT_ACCOUNT, now)
+    handle(mut a, DISCONNECT, now)
+    handle(mut a, CONFIRM, now)
+    drain(mut a, now)
+    expect(!multiple(a) && a.profile.account == upgraded.accounts[1].id && !a.profile.accounts[0].legacy, "remove original account")
+    expect(a.snapshot.workers.len() == 16 && a.profile.window_percent == 80, "remaining account and settings")
+    picture(a, now, "SingleRemaining")
+    handle(mut a, MANAGE, now)
+    handle(mut a, DISCONNECT, now)
+    handle(mut a, CONFIRM, now)
+    expect(a.profile.accounts.is_empty() && read_mac(0).is_empty(), "last disconnect clears preferences")
+    Mac.fixture(5)
+    std.sys.Stdio.eprintln("Multi-account stress passed.")
+}

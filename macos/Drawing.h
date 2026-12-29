@@ -103,7 +103,7 @@ static void artwork(NSRect b,int kind,BOOL dark) {
     if(kind==3){sky(b,dark);return;}
     if(kind==1) {
         static NSImage *badge;
-        if(!badge) badge=[[NSImage alloc] initWithContentsOfFile:resource(@"Badge.avif")];
+        if(!badge) badge=[[NSImage alloc] initWithContentsOfFile:resource(@"Badge.png")];
         [NSGraphicsContext saveGraphicsState];[[NSBezierPath bezierPathWithRoundedRect:b xRadius:NSWidth(b)*.28 yRadius:NSHeight(b)*.28] addClip];
         [badge drawInRect:b fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
         [NSGraphicsContext restoreGraphicsState];return;
@@ -114,7 +114,8 @@ static void artwork(NSRect b,int kind,BOOL dark) {
         for(int side=-1;side<=1;side+=2) for(int i=0;i<22;i++){
             CGFloat dy=wave[i];fill(NSMakeRect(x+side*(104-i*5)-1,y-dy/2,2,dy),1,[ink(10) colorWithAlphaComponent:.64]);
         }
-        NSImage *hero=[[NSImage alloc] initWithContentsOfFile:resource(@"Hero.avif")];
+        static NSImage *hero;
+        if(!hero) hero=[[NSImage alloc] initWithContentsOfFile:resource(@"Hero.png")];
         [NSGraphicsContext saveGraphicsState];NSAffineTransform *t=[NSAffineTransform transform];
         [t translateXBy:x yBy:y];[t rotateByDegrees:-7];[t concat];
         NSShadow *shadow=[NSShadow new];shadow.shadowColor=[rgb(0x123065) colorWithAlphaComponent:.16];shadow.shadowBlurRadius=7;shadow.shadowOffset=NSMakeSize(0,-5);[shadow set];
@@ -145,7 +146,7 @@ static void spark(NSRect b,NSData *values,int tint) {
     [ink(tint) setStroke];[path stroke];
 }
 
-// One backing surface for static ink. Only live controls and plots need NSViews.
+// One backing surface for static ink. Only controls and chart hover need NSViews.
 typedef void (^Paint)(BOOL dark);
 @interface CloudCanvas : NSView
 @property(nonatomic,strong) NSMutableArray<Paint> *strokes;
@@ -189,12 +190,25 @@ typedef void (^Paint)(BOOL dark);
 
 @interface CloudPlot : NSView
 @property(nonatomic,copy) NSData *values;
+@property(nonatomic) double peak;
 @property(nonatomic) int64_t start, step;
 @property(nonatomic) NSInteger hover;
 @property(nonatomic,strong) NSTrackingArea *tracking;
+- (void)paintSeries;
 @end
 @implementation CloudPlot
 - (BOOL)isFlipped { return YES; }
+- (void)setValues:(NSData *)values {
+    _values=[values copy];
+    const double *data=_values.bytes;
+    _peak=1;
+    for(NSUInteger i=0;i<_values.length/sizeof(double);i++) _peak=MAX(_peak,data[i]);
+}
+- (NSPoint)pointAt:(NSInteger)index {
+    CGFloat h=NSHeight(self.bounds)-5,w=NSWidth(self.bounds)-8;
+    CGFloat dx=w/(_values.length/sizeof(double)-1);
+    return NSMakePoint(4+index*dx,h-(h-5)*((const double *)_values.bytes)[index]/_peak);
+}
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
     if (_tracking) [self removeTrackingArea:_tracking];
@@ -213,25 +227,23 @@ typedef void (^Paint)(BOOL dark);
 }
 - (void)mouseEntered:(NSEvent *)e { [self mouseMoved:e]; }
 - (void)mouseExited:(NSEvent *)e { _hover=-1; self.needsDisplay=YES; }
-- (void)drawRect:(NSRect)r {
-    const double *data=_values.bytes;
+- (void)paintSeries {
     NSInteger n=_values.length/sizeof(double);
     if (n<2) return;
     CGFloat h=NSHeight(self.bounds)-5,w=NSWidth(self.bounds)-8;
-    double peak=1;
-    for (NSInteger i=0;i<n;i++) peak=MAX(peak,data[i]);
+    [NSGraphicsContext saveGraphicsState];
+    CGContextTranslateCTM(NSGraphicsContext.currentContext.CGContext,NSMinX(self.frame),NSMinY(self.frame));
+    NSRectClip(self.bounds);
     NSBezierPath *grid=[NSBezierPath bezierPath];CGFloat dash[]={3,3};[grid setLineDash:dash count:2 phase:0];
     for (int i=0;i<4;i++){double y=6+(h-6)*i/3;[grid moveToPoint:NSMakePoint(4,y)];[grid lineToPoint:NSMakePoint(w+4,y)];}
     [ink(8) setStroke];grid.lineWidth=.8;[grid stroke];
     NSBezierPath *path=[NSBezierPath bezierPath];
-    NSPoint focus=NSZeroPoint, prev=NSZeroPoint;
-    NSInteger active=_hover<0 ? n-1 : _hover;
+    NSPoint prev=NSZeroPoint;
     CGFloat dx=w/(n-1);
     for (NSInteger i=0;i<n;i++) {
-        NSPoint p=NSMakePoint(4+i*dx,h-(h-5)*data[i]/peak);
+        NSPoint p=[self pointAt:i];
         if (i==0) [path moveToPoint:p];
         else [path curveToPoint:p controlPoint1:NSMakePoint(prev.x+0.36*dx,prev.y) controlPoint2:NSMakePoint(p.x-0.36*dx,p.y)];
-        if (i==active) focus=p;
         prev=p;
     }
     NSBezierPath *area=[path copy];
@@ -240,6 +252,15 @@ typedef void (^Paint)(BOOL dark);
                                  endingColor:[ink(10) colorWithAlphaComponent:0.02]] drawInBezierPath:area angle:90];
     path.lineWidth=1.8; path.lineJoinStyle=NSLineJoinStyleRound;
     [ink(10) setStroke]; [path stroke];
+    [NSGraphicsContext restoreGraphicsState];
+}
+- (void)drawRect:(NSRect)r {
+    const double *data=_values.bytes;
+    NSInteger n=_values.length/sizeof(double);
+    if(n<2)return;
+    CGFloat h=NSHeight(self.bounds)-5,w=NSWidth(self.bounds)-8;
+    NSInteger active=_hover<0 ? n-1 : MIN(_hover,n-1);
+    NSPoint focus=[self pointAt:active];
     if (_hover>=0) {
         segment(NSMakePoint(focus.x,3),NSMakePoint(focus.x,h),1,[ink(2) colorWithAlphaComponent:0.55]);
         static NSDateFormatter *fmt;

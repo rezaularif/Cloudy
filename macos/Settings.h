@@ -16,8 +16,8 @@
 
 void cloudy_settings_tabs(int active,int action) { @autoreleasepool {
     for(int i=0;i<2;i++) {
-        SettingsTab *b=[[SettingsTab alloc] initWithFrame:NSMakeRect(i?123:22,67,i?160:78,37)];
-        b.bordered=NO;b.cloudflare=i;b.chosen=i==active;b.title=i?@"Cloudflare account":@"General";
+        SettingsTab *b=[[SettingsTab alloc] initWithFrame:NSMakeRect(i?(width<400?101:123):(width<400?14:22),width<400?43:67,i?(width==240?109:171):78,37)];
+        b.bordered=NO;b.cloudflare=i;b.chosen=i==active;b.title=i?(width==240?@"Accounts":@"Cloudflare accounts"):@"General";
         [b setAccessibilityLabel:b.title];[b setAccessibilityValue:b.chosen?@"Selected":@"Unselected"];
         target(b,action?action+i:0);
     }
@@ -148,15 +148,15 @@ static CGFloat magneticPosition(CGFloat q, NSInteger *locked) {
 }
 @end
 
-void cloudy_resize_row(int percent,int expanded,int toggle,int select) { @autoreleasepool {
-    ResizeRow *row=[[ResizeRow alloc] initWithFrame:NSMakeRect(15,266,370,28)];
+void cloudy_resize_row(int percent,int expanded,int toggle,int select,int y) { @autoreleasepool {
+    ResizeRow *row=[[ResizeRow alloc] initWithFrame:NSMakeRect(15,y,370,28)];
     row.bordered=NO;row.expanded=expanded;row.percent=percent;
     row.title=expanded?@"Done":@"Resize";
     [row setAccessibilityLabel:[NSString stringWithFormat:@"Window size, %d%%, %@",percent,row.title]];
     [row setAccessibilityExpanded:expanded];
     target(row,toggle);
     if(!expanded)return;
-    WindowSlider *slider=[[WindowSlider alloc] initWithFrame:NSMakeRect(22,298,356,54)];
+    WindowSlider *slider=[[WindowSlider alloc] initWithFrame:NSMakeRect(22,y+32,356,54)];
     slider.row=row;slider.selected=(percent-60)/20;slider.position=slider.selected;
     [slider setAccessibilityElement:YES];[slider setAccessibilityRole:NSAccessibilitySliderRole];
     [slider setAccessibilityLabel:@"Window size"];

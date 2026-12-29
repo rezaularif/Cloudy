@@ -37,6 +37,16 @@ int main(int argc,const char **argv){ @autoreleasepool {
         fprintf(stderr,"The dashboard closed during measurement. Run the test again.\n");
         return 1;
     }
+    if(argc==3 && [@(argv[2]) isEqual:@"--hidden"])return visible(pid)?1:0;
+    if(argc==3 && [@(argv[2]) isEqual:@"--dismiss"]){
+        if(!visible(pid) || !AXIsProcessTrusted())return 1;
+        id app=CFBridgingRelease(AXUIElementCreateApplication(pid));
+        id menu=attribute(app,kAXExtrasMenuBarAttribute);
+        id icon=[attribute(menu,kAXChildrenAttribute) firstObject];
+        if(!icon || AXUIElementPerformAction((__bridge AXUIElementRef)icon,kAXPressAction)!=kAXErrorSuccess)return 1;
+        for(int n=0;n<30 && visible(pid);n++)[NSThread sleepForTimeInterval:.1];
+        return visible(pid)?1:0;
+    }
     if(argc==3){
         if(!AXIsProcessTrusted()){fprintf(stderr,"Accessibility access needed for navigation tests.\n");return 1;}
         NSString *button=@(argv[2]);

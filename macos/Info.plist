@@ -7,9 +7,12 @@
   <key>CFBundleName</key><string>Cloudy</string>
   <key>CFBundleDisplayName</key><string>Cloudy</string>
   <key>CFBundleIconFile</key><string>Cloudy</string>
-  <key>CFBundleVersion</key><string>13</string>
-  <key>CFBundleShortVersionString</key><string>0.0.7</string>
-  <key>CloudyReleaseNote</key><string>Resize Cloudy in General settings.</string>
+  <key>CFBundleVersion</key><string>14</string>
+  <key>CFBundleShortVersionString</key><string>0.0.8</string>
+  <key>CloudyReleaseNote</key><string>Add more Cloudflare accounts.
+Name accounts and pin favorites.
+Search all your Workers at once.
+Filter activity by account.</string>
   <key>SUFeedURL</key><string>https://github.com/rezaularif/Cloudy/releases/latest/download/appcast.xml</string>
   <key>SUPublicEDKey</key><string>zkGM8swuMPD1TSo66oFQbB2qKHq8HETSRqzdZs54jk0=</string>
   <key>SUEnableAutomaticChecks</key><true/>

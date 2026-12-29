@@ -75,6 +75,11 @@ fn captures(mut a: App) needs { Mac } {
     Mac.capture("MenuStates")
     render(a, now)
     Mac.capture("Setup")
+    a.changelog = release_lines(read_mac(6))
+    render(a, now)
+    Mac.capture("SetupWhatsNew")
+    a.changelog.clear()
+    render(a, now)
     Mac.capture("TokenGuide")
     Mac.capture("Startup")
     Mac.capture("StartupEnabled")
@@ -90,10 +95,10 @@ fn captures(mut a: App) needs { Mac } {
     a.profile = Profile { account: "00000000000000000000000000000000", watch: true }
     render(a, now)
     Mac.capture("Dashboard")
-    a.changelog = true
+    a.changelog = release_lines(read_mac(6))
     render(a, now)
     Mac.capture("WhatsNew")
-    a.changelog = false
+    a.changelog.clear()
     a.busy = true
     a.pending.range = ONE_HOUR
     render(a, now)
@@ -175,7 +180,17 @@ fn captures(mut a: App) needs { Mac } {
     render(a, now)
     Mac.capture("Settings")
     Mac.capture("SettingsEnabled")
+    handle(mut a, TOGGLE_NOTE, now)
+    render(a, now)
+    Mac.capture("SettingsWhatsNew")
+    a.account_tab = true
+    render(a, now)
+    Mac.capture("AccountWhatsNew")
+    a.account_tab = false
     a.resizing = true
+    render(a, now)
+    Mac.capture("ResizeWhatsNew")
+    handle(mut a, TOGGLE_NOTE, now)
     for i in 0..5 {
         a.draft.window_percent = 60 + i.to_i32() * 20
         render(a, now)
@@ -201,7 +216,7 @@ fn captures(mut a: App) needs { Mac } {
     Mac.capture("Disconnect")
     a.page = .Overview
     a.snapshot = Snapshot {}
-    a.needs_access = true
+    a.accounts = [AccountState { locked: true }]
     a.error = http_error(-1)
     render(a, now)
     Mac.capture("Access")

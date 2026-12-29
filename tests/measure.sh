@@ -35,4 +35,12 @@ if [ "${NAVIGATE:-0}" = 1 ]; then
     build/profiling/window-probe "$pid" --visible
     printf 'Settled after navigation\n'
     vmmap -summary "$pid" | grep 'Physical footprint'
+    build/profiling/window-probe "$pid" --dismiss
+    printf 'Panel closed, menu bar still running\n'
+    for delay in 3 5; do
+        sleep "$delay"
+        build/profiling/window-probe "$pid" --hidden
+        ps -p "$pid" -o pid,rss,time,etime
+        vmmap -summary "$pid" | grep 'Physical footprint'
+    done
 fi

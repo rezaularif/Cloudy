@@ -2,6 +2,43 @@
 
 Tested on an Apple M4 Pro with macOS 27.4, using arm64 release builds of Blood 0.0.25. The bundled offline preview provides a repeatable workload. No real token, network latency, or Cloudflare response time is included in these measurements.
 
+## 0.0.8 multiple accounts
+
+The release-mode stress test used 34 synthetic accounts and 684 active Workers. Each of the light and dark runs made 2,064 in-process HTTP requests. The test checked that the credential matched the account on every request. It exercised duplicate Worker names, partial and complete outages, recovery, 80 quick range selections, every Worker page at all five sizes, and adding and removing an account. A separate upgrade scenario went from one saved connection to two and back to one.
+
+The update tests checked the **Update Now** and **Updating…** states at each of the five window sizes in light and dark mode. They verified that the account filter stays in the header and the update button sits beside activity history in the footer. A separate launch test checked the four-line note on first upgrade, dismissal, relaunch, and a clean install. It also clicked the version twice to reopen the notes. Tests in Settings verified that opening and closing the notes preserved unfinished edits.
+
+With build monitoring enabled, 33 accounts returned 667 builds and one denied access. Cloudy kept the successful results, showed the newest 160 entries for the combined view, then returned all 16 builds from the selected account. The test also checks cancellation during manual Keychain authorization, refresh while the picker is open, and access to history when analytics fails.
+
+| Layout at 100% | Light | Dark |
+| --- | ---: | ---: |
+| Dashboard | 1.92 ms | 2.13 ms |
+| Worker list | 2.53 ms | 2.41 ms |
+| Filtered Worker list | 2.50 ms | 2.45 ms |
+| Account picker | 3.77 ms | 4.73 ms |
+
+Each cell is the mean of 100 layout passes. These timings exclude drawing and network latency. A separate in-memory workload combined and ranked 34,000 Worker rows in 2.38 ms in the light run. Sorting the full set by error rate averaged 0.98 ms. Filtering to 1,000 rows and sorting them averaged 0.42 ms. Across 20 repeated refreshes of 684 Workers, physical footprint sampled every fourth refresh was 69.2, 54.2, 54.2, 54.2 and 54.2 MiB.
+
+### Memory during resizing
+
+Each run opened the 60% dashboard first, then switched between the dashboard and Worker list at all five sizes in one process. The measurements below are physical footprint one second after each transition. Both runs used the same sample accounts and screen. The first 60% sample includes startup costs.
+
+| Size | Dashboard in points | Dashboard before | Dashboard after | Worker list after |
+| --- | ---: | ---: | ---: | ---: |
+| 60% | 240 × 539 | 97.1 MiB | 26.3 MiB | 28.5 MiB |
+| 80% | 320 × 618 | 38.0 MiB | 35.2 MiB | 34.8 MiB |
+| 100% | 400 × 673 | 45.6 MiB | 42.8 MiB | 47.8 MiB |
+| 120% | 480 × 808 | 188.9 MiB | 57.7 MiB | 65.0 MiB |
+| 140% | 560 × 943 | 185.5 MiB | 77.7 MiB | 87.0 MiB |
+
+Removing the badge in a diagnostic build reduced the first sample to 25.9 MiB. The release now converts the badge and setup illustration to PNG during packaging. Disabling page animations left the 120% spike unchanged, while removing the chart lowered it to 59.6 MiB. Cloudy now draws the chart line, grid and gradient in the existing dashboard bitmap. A separate view handles the marker and tooltip. Dashboard captures matched the originals pixel for pixel, and native tests checked the hover position at all five sizes.
+
+After six more seconds the 140% dashboard settled at 77.3 MiB. Returning to 100% through the account picker and Settings left 79.3 MiB in use. A second run repeated the five sizes four times with half-second samples. The 140% Worker list measured 87.0, 89.1, 89.2 and 89.4 MiB. The app retained some memory after resizing. These short runs cannot establish a long-term bound.
+
+Three single-account benchmark runs gave medians of 1.597 ms for dashboard layout, 0.929 ms during a range change and 57 µs for parsing 128 Workers.
+
+The notarized app’s offline preview measured 36.0 then 35.3 MB with the panel open. CPU time stayed at 0.16 seconds over the eight-second interval. The main thread was waiting for events. The preview peaked at 56.0 MB while navigating through metrics, activity history and the Paid dashboard, then settled at 41.8 MB. Closing the panel reduced the footprint to 32.3 MB with the menu bar app still running. CPU time was 0.32 seconds in both closed-panel samples, six seconds apart. These short idle samples exclude live traffic.
+
 ## 0.0.7 window sizing
 
 An isolated release-mode test loaded the Paid dashboard with 128 sample Workers. Each size ran in a fresh process. The table shows the visible panel in points and the macOS physical footprint six seconds after opening it. The display had room for all three top Worker rows at every size.
@@ -67,6 +104,9 @@ The 1.2.0 suite includes 20 Blood tests and native checks for an unavailable fee
 ./test.sh
 ./build.sh
 tests/profile.sh . current
+tests/stress.sh
+tests/stress.sh --dark
+tests/stress.sh --windows
 tests/measure.sh build/Cloudy.app/Contents/MacOS/Cloudy current
 NAVIGATE=1 tests/measure.sh build/Cloudy.app/Contents/MacOS/Cloudy navigation
 ```

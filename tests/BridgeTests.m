@@ -5,6 +5,7 @@
 #include <assert.h>
 
 static const char *testID="0123456789abcdef0123456789abcdef";
+static const char *legacyWatch="[{\"id\":\"0123456789abcdef0123456789abcdef\",\"name\":\"Work\",\"legacy\":true}]";
 static _Atomic int fixtureMode;
 static _Atomic int metadataReads;
 @interface FixtureProtocol : NSURLProtocol
@@ -144,6 +145,28 @@ static void testSuccessBadge(void) {
     }
 }
 
+static void testScopedHistory(void){
+    BuildMonitor *work=[BuildMonitor new],*personal=[BuildMonitor new];
+    work.account=@"work-id";work.label=@"Work";personal.account=@"home-id";personal.label=@"Personal";
+    work.names=personal.names=@{@"tag":@"api"};
+    NSInteger now=(NSInteger)NSDate.date.timeIntervalSince1970;
+    work.builds[@"api"]=activityEntry(@"api",Building,now-10,@"main");
+    personal.builds[@"api"]=activityEntry(@"api",Failed,now,@"test");
+    monitors=@[work,personal];monitor=work;
+    cloudy_scope("home-id",7);
+    assert(iconState==Building && [buildTip isEqual:@"Work · api · Building"]);
+    NSArray *rows=activitySnapshot()[@"rows"];
+    // The Blood decoder accepts a JSON boolean, not a boxed integer.
+    assert(CFGetTypeID((__bridge CFTypeRef)activitySnapshot()[@"empty_catalog"])==CFBooleanGetTypeID());
+    assert(rows.count==1 && [rows[0][@"account"] isEqual:@"Personal"] && [rows[0][@"account_id"] isEqual:@"home-id"]);
+    cloudy_scope("",0);
+    assert([activitySnapshot()[@"rows"] count]==2);
+    personal.problem=@"Denied";personal.denied=YES;
+    [personal publish];
+    assert([activitySnapshot()[@"rows"] count]==1 && iconState==Building);
+    stopMonitoring();
+}
+
 static void testActivity(void) {
     NSDictionary *queued=buildEntry(@"api",@{@"status":@"queued",@"created_on":@"2026-03-01T00:00:00.123Z"});
     assert([queued[@"state"] integerValue]==Queued);
@@ -172,8 +195,8 @@ static void testActivity(void) {
     assert(m.jobs.count==3 && [m.jobs[0][@"tags"] count]==20 && [m.jobs[2][@"tags"] count]==2);
     [m.jobs removeAllObjects];m.builds[@"2"]=queued;m.lastCheck+=15;[m queueBuilds];
     assert(m.jobs.count==1 && [m.jobs[0][@"tags"] isEqual:@[@"2"]]);
-    cloudy_watch(testID,32,0,1);assert(!monitor && metadataReads==0);
-    cloudy_watch(testID,32,1,0);
+    cloudy_watch(legacyWatch,strlen(legacyWatch),0,1);assert(!monitor && metadataReads==0);
+    cloudy_watch(legacyWatch,strlen(legacyWatch),1,0);
     assert(cloudy_event()==-4 && iconState==Building && metadataReads==3 && !monitor.poll);
     assert([buildTip isEqual:@"sample · Building"]);
     assert(![[[NSString alloc] initWithData:activityData encoding:NSUTF8StringEncoding] containsString:@"discard this"]);
@@ -181,7 +204,7 @@ static void testActivity(void) {
     assert(cloudy_event()==-4 && iconState==Deployed);
     fixtureMode=2;cloudy_poll();
     assert(cloudy_event()==-4 && iconState==Failed);
-    fixtureMode=3;cloudy_watch(testID,32,1,1);
+    fixtureMode=3;cloudy_watch(legacyWatch,strlen(legacyWatch),1,1);
     assert(cloudy_event()==-4 && !iconState && monitor.denied && !monitor.poll && monitor.problem.length);
     assert([activitySnapshot()[@"access_denied"] isEqual:@YES]);
     fixtureMode=6;cloudy_poll();
@@ -199,7 +222,7 @@ static void testActivity(void) {
     assert(cloudy_event()==-4 && iconState==Building && monitor.poll);
     fixtureMode=1;cloudy_poll();
     assert(cloudy_event()==-4 && iconState==Deployed && [buildTip isEqual:@"sample · Deployed"]);
-    cloudy_poll();cloudy_watch(testID,32,0,0);
+    cloudy_poll();cloudy_watch(legacyWatch,strlen(legacyWatch),0,0);
     assert(!iconState && !monitor && !activityData && !events.count);
 }
 @interface TestRelease : NSObject
@@ -228,19 +251,20 @@ static void testUpdates(void) {
     assert(staged && cloudy_event()==-6 && cloudy_update_status()==1);
     cloudy_begin(380,1);
     assert(glyph(@"inbox-arrow-down"));
-    cloudy_button("Click to update",15,199,15,112,28,6,19);
+    cloudy_button("Update Now",strlen("Update Now"),22,344,100,28,6,19);
     CloudButton *ready=(CloudButton *)root.subviews.lastObject;
     assert(ready.enabled && [ready.toolTip containsString:updates.version]);
     assert([ready.toolTip containsString:@"restart Cloudy"]);
-    cloudy_symbol("refresh",7,"Refresh",7,321,15,17,0,2);
-    assert(NSMaxX(ready.frame)+10<=NSMinX(root.subviews.lastObject.frame));
+    cloudy_link_button("Activity history",strlen("Activity history"),"chevron-right",13,251,344,134,0,17);
+    NSRect history=root.subviews.lastObject.frame;
+    assert(NSMidY(ready.frame)==NSMidY(history) && NSMaxX(ready.frame)+10<=NSMinX(history));
     [ready sendAction:ready.action to:ready.target];
     assert(cloudy_event()==19);
     cloudy_restart();
     cloudy_restart();
     assert(cloudy_update_status()==2);
     cloudy_begin(380,1);
-    cloudy_button("Updating…",strlen("Updating…"),199,15,112,28,6,0);
+    cloudy_button("Updating…",strlen("Updating…"),22,344,100,28,6,0);
     CloudButton *pending=(CloudButton *)root.subviews.lastObject;
     assert(!pending.enabled && NSEqualRects(ready.frame,pending.frame));
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.05]];
@@ -288,7 +312,7 @@ static void testWindowSizing(void) {
     cloudy_window_size(101);
     assert(requestedScale==1);
     cloudy_begin(533,0);
-    cloudy_resize_row(100,0,93,100);
+    cloudy_resize_row(100,0,93,100,266);
     assert(root.subviews.count==1);
     ResizeRow *row=(ResizeRow *)root.subviews.lastObject;
     assert([row.title isEqual:@"Resize"]);
@@ -300,7 +324,7 @@ static void testWindowSizing(void) {
         int percent=60+i*20;
         cloudy_window_size(percent);
         cloudy_begin(589,0);
-        cloudy_resize_row(percent,1,93,100);
+        cloudy_resize_row(percent,1,93,100,266);
         cloudy_finish();
         [panel displayIfNeeded];
         WindowSlider *slider=(WindowSlider *)root.subviews.lastObject;
@@ -333,6 +357,23 @@ static void testWindowSizing(void) {
         [slider mouseDown:sliderMouse(slider,NSEventTypeLeftMouseDown,next,40)];
         assert(cloudy_event()==100+next);
         printf("Resize %d%%: %.0f x %.0f, drag and step passed.\n",percent,NSWidth(panel.frame),NSHeight(panel.frame));
+        cloudy_begin(400,1);
+        double values[]={0,80,20};
+        cloudy_plot(values,3,18,100,364,79,0,900);
+        cloudy_finish();
+        [panel displayIfNeeded];
+        CloudPlot *plot=(CloudPlot *)root.subviews.lastObject;
+        assert(plot.peak==80 && plot.hover==-1 && root.layer.contents);
+        NSPoint middle=[plot pointAt:1];
+        assert(NSEqualPoints(middle,NSMakePoint(182,5)));
+        NSEvent *hover=[NSEvent mouseEventWithType:NSEventTypeMouseMoved
+            location:[plot convertPoint:middle toView:nil] modifierFlags:0 timestamp:0
+            windowNumber:panel.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0];
+        [plot mouseMoved:hover];
+        assert(plot.hover==1);
+        [panel displayIfNeeded];
+        [plot mouseExited:hover];
+        assert(plot.hover==-1);
     }
     // A tall document scrolls vertically inside the display and returns to
     // the top when navigating to a different page.
@@ -404,8 +445,8 @@ static void testSettingsFocus(void) {
             assert([account.stringValue isEqual:@"draft account"] && [secret.stringValue isEqual:@"draft token"]);
         }
         [panel selectNextKeyView:nil];
-        assert(account.currentEditor);
-        [account.currentEditor insertTab:nil];
+        // A saved ID can be copied but changing accounts requires Add account.
+        assert(!account.editable && account.selectable);
         assert(secret.currentEditor);
         assert([panel makeFirstResponder:account]);
         [account selectText:nil];
@@ -591,11 +632,25 @@ int main(void) { @autoreleasepool {
     assert(cloudy_event()==-2 && cloudy_status()==200 && !lookupToken);
     fixtureMode=0;
     cloudy_detect(testID,32,0);
+    NSUInteger cancelled=generation;
     cloudy_cancel();
     assert(!lookupToken && !reply);
+    assert(!readTokenForRequest(@"analytics",YES,cancelled) && storedToken());
+    // Saving, switching and removing an additional credential must not
+    // touch the original legacy slot. Both use this test's isolated service.
+    cloudy_route(testID,32,1);
+    cloudy_input(testID,32,100,1);
+    secret.stringValue=@"second-local-token";
+    assert(cloudy_validate()==1 && cloudy_save("{}",2,1)==1);
+    NSString *extra=[NSString stringWithUTF8String:testID];
+    assert([readToken(extra) isEqual:[@"second-local-token" dataUsingEncoding:NSUTF8StringEncoding]]);
+    assert([storedToken() isEqual:[@"cloudy-local-test" dataUsingEncoding:NSUTF8StringEncoding]]);
+    assert(cloudy_remove("{}",2)==1 && !readToken(extra) && storedToken());
+    cloudy_route("analytics",9,0);cloudy_clear();
+    testScopedHistory();
     testSuccessBadge();
     testActivity();
-    assert(cloudy_forget()==1);
+    assert(cloudy_remove(NULL,0)==1);
     assert(!storedToken() && cloudy_read(0,NULL,0)==0);
     assert(saved && preferences && delivered && result==-2 && status==200);
     cloudy_send("{}",2,0);

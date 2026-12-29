@@ -2,6 +2,8 @@ namespace cloudy
 
 @derive(std.Json)
 struct Change {
+    account: str = ""
+    account_id: str = ""
     name: str
     state: i32
     at: i64

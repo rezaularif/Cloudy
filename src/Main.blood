@@ -1,9 +1,32 @@
 namespace cloudy
 
 @derive(Copy, Eq)
-enum Page { Connect, Overview, Details, Confirm, All, History }
+enum Page { Connect, Overview, Details, Confirm, All, History, Picker }
+
+struct AccountState {
+    plan: Plan = Plan {}
+    level: i32 = 0
+    count: u64 = 0
+    issue: str = ""
+    detecting: bool = false
+    locked: bool = false
+}
 
 struct App {
+    accounts: Vec<AccountState> = []
+    // Scope is zero for All accounts, otherwise the one-based selection.
+    scope: u64 = 0
+    owner: u64 = 0
+    picker_from: Page = .Overview
+    search: str = ""
+    editing: bool = false
+    adding: bool = false
+    edit_index: u64 = 0
+    pin: bool = false
+    batch: bool = false
+    queued: u64 = 0
+    finished: u64 = 0
+    combined: Snapshot = Snapshot {}
     profile: Profile = Profile {}
     draft: Profile = Profile {}
     page: Page = .Connect
@@ -17,20 +40,18 @@ struct App {
     history_offset: u64 = 0
     busy: bool = false
     background: bool = false
-    needs_access: bool = false
     use_field: i32 = 0
     preview: bool = false
     preview_paid: bool = false
     account_tab: bool = false
     resizing: bool = false
-    changelog: bool = false
+    changelog: Vec<str> = []
     detecting: bool = false
     recheck: bool = false
     offset: u64 = 0
     tab: i32 = 0
     group_offset: u64 = 0
     error: str = ""
-    level: i32 = 0
     update: i32 = 0
 }
 
@@ -64,21 +85,47 @@ priv fn show_preview(mut a: App, range: i32, worker: str, now: i64) {
     a.offset = 0
 }
 
+priv fn begin_read(mut a: App, i: u64) needs { Mac } {
+    let c = a.profile.accounts[i]
+    route_account(c, i)
+    a.pending.profile.account = c.id.clone()
+    a.pending.plan = a.accounts[i].plan
+    a.pending.level = a.accounts[i].level
+    let detect = a.recheck || check_due(a.pending.plan, a.pending.now)
+    a.accounts[i].detecting = detect
+    if detect { Mac.detect(c.id, access_mode(a, i)) }
+    else { Mac.send(request(a.pending), access_mode(a, i)) }
+}
+
 priv fn fetch(mut a: App, range: i32, worker: str, now: i64) needs { Mac } {
     if a.preview {
         show_preview(mut a, range, worker, now)
         return
     }
     let connecting = a.page == .Connect && !a.background
-    let profile = if connecting { a.draft.clone() } else { a.profile.clone() }
-    a.pending = Query { plan: a.snapshot.plan, profile, now, range, worker: worker.clone(), level: if connecting { 0 } else { a.level } }
-    if !connecting && a.use_field != 2 { a.use_field = 0 }
+    a.pending = Query { profile: Profile {}, now, range, worker: worker.clone() }
     a.busy = true
     a.error = ""
-    a.detecting = connecting || a.recheck || check_due(a.pending.plan, now)
-    a.recheck = false
-    if a.detecting { Mac.detect(a.pending.profile.account, a.use_field) }
-    else { Mac.send(request(a.pending), a.use_field) }
+    a.batch = !connecting && combined(a) && worker.is_empty()
+    a.combined = Snapshot {}
+    if connecting {
+        a.pending.profile.account = a.draft.account.clone()
+        if a.edit_index < a.profile.accounts.len() {
+            route_account(a.profile.accounts[a.edit_index], a.edit_index)
+        } else { Mac.route(a.draft.account, a.edit_index.to_i32()) }
+        a.detecting = true
+        Mac.detect(a.draft.account, a.use_field)
+        return
+    }
+    if a.use_field != 2 { a.use_field = 0 }
+    if a.batch {
+        a.queued = std.num.min<u64>(4, a.accounts.len())
+        a.finished = 0
+        for i in 0..a.queued { begin_read(mut a, i) }
+    } else {
+        let i = if worker.is_empty() { scoped_index(a) } else { a.owner }
+        begin_read(mut a, i)
+    }
 }
 
 priv fn reload(mut a: App, now: i64) needs { Mac } {
@@ -89,16 +136,31 @@ priv fn reload(mut a: App, now: i64) needs { Mac } {
 
 priv fn connect(mut a: App, now: i64) needs { Mac } {
     let account = std.text.ascii_lower_str(read_mac(1).trim())
+    let index = a.edit_index
+    let exists = index < a.profile.accounts.len()
+    let name = if !a.editing && exists { owner_name(a, index) }
+        else { connection_label(a.profile, read_mac(7), index) }
+    a.error = connection_error(a.profile, account, name, index)
+    if !a.error.is_empty() { return }
     a.use_field = Mac.validate_token()
-    if !valid_account(account) {
-        a.error = "Enter the 32-character account ID from Cloudflare."
-    } else if a.use_field < 0 || (a.use_field == 0 && a.profile.account.is_empty()) {
+    if a.use_field < 0 || (a.use_field == 0 && !exists) {
         a.error = "Enter the token only, without the Bearer prefix."
-    } else {
-        a.draft.account = account
-        if a.use_field == 0 && a.needs_access { a.use_field = 2 }
-        fetch(mut a, ONE_DAY, "", now)
+        return
     }
+    a.draft.account = account
+    a.draft.accounts = a.profile.accounts.clone()
+    if exists {
+        a.draft.accounts[index].name = name
+        if a.editing { a.draft.accounts[index].pinned = a.pin }
+        if a.use_field == 0 && !a.accounts[index].locked && a.accounts[index].issue.is_empty() {
+            save_settings(mut a, now)
+            return
+        }
+        if a.use_field == 0 { a.use_field = 2 }
+    } else {
+        a.draft.accounts.push(Connection { id: a.draft.account.clone(), name, pinned: a.pin })
+    }
+    fetch(mut a, ONE_DAY, "", now)
 }
 
 fn http_error(code: i32) -> str {
@@ -118,8 +180,14 @@ fn groups(s: Snapshot, tab: i32) -> view Vec<Category> from { s } {
 fn worker_indices(a: App) -> Vec<u64> {
     let result: Vec<u64> = []
     let query = std.text.ascii_lower_str(a.filter.trim())
+    let matches: Vec<bool> = []
+    if !query.is_empty() && multiple(a) {
+        for c in a.profile.accounts { matches.push(std.text.ascii_lower_str(c.name).contains(query)) }
+    }
     for i in 0..a.snapshot.workers.len() {
-        if query.is_empty() || std.text.ascii_lower_str(a.snapshot.workers[i].name).contains(query) { result.push(i) }
+        let w = a.snapshot.workers[i]
+        if query.is_empty() || (!matches.is_empty() && matches[w.owner]) ||
+            std.text.ascii_lower_str(w.name).contains(query) { result.push(i) }
     }
     if a.by_error {
         result.sort_by { x, y =>
@@ -138,7 +206,7 @@ fn accept(mut a: App, move snapshot: Snapshot) {
     let return_to_list = a.page == .Details && a.from_list && !a.snapshot.worker.is_empty() && snapshot.worker.is_empty()
     if !snapshot.detailed || a.snapshot.worker != snapshot.worker { a.tab = 0 }
     if a.group_offset >= groups(snapshot, a.tab).len() { a.group_offset = 0 }
-    let preserve = (a.page == .History || a.page == .All) && snapshot.worker.is_empty() && a.snapshot.worker.is_empty()
+    let preserve = (a.page == .History || a.page == .All || a.page == .Picker) && snapshot.worker.is_empty() && a.snapshot.worker.is_empty()
     if !snapshot.worker.is_empty() && a.snapshot.worker.is_empty() {
         a.cache = std.mem.replace(mut a.snapshot, snapshot)
     } else { a.snapshot = snapshot }
@@ -150,9 +218,57 @@ fn accept(mut a: App, move snapshot: Snapshot) {
     a.error = ""
 }
 
+priv fn finish_read(mut a: App, i: u64, move data: Snapshot, error: str, locked: bool) needs { Mac } {
+    let success = error.is_empty()
+    a.accounts[i].issue = error.clone()
+    a.accounts[i].locked = locked
+    if success {
+        a.accounts[i].plan = data.plan
+        a.accounts[i].level = a.pending.level
+        if data.worker.is_empty() { a.accounts[i].count = data.workers.len() }
+    }
+    if a.batch {
+        if success { collect(mut a.combined, data, i) }
+        a.finished += 1
+        if a.queued < a.accounts.len() {
+            let next = a.queued
+            a.queued += 1
+            begin_read(mut a, next)
+        }
+        if a.finished < a.accounts.len() { return }
+        a.batch = false
+        if a.combined.included > 0 {
+            rank_workers(mut a.combined)
+            data = std.mem.replace(mut a.combined, Snapshot {})
+        }
+    } else if success {
+        data.owner = i
+        for row in mut data.workers { row.owner = i }
+    }
+    a.busy = false
+    a.recheck = false
+    if a.use_field == 2 && a.profile.watch && data.now > 0 { Mac.poll() }
+    a.use_field = 0
+    if data.now == 0 { a.error = error.clone(); return }
+    if a.background { a.snapshot = data; return }
+    accept(mut a, move data)
+}
+
 priv fn received(mut a: App) needs { Mac } {
     if !a.busy { return }
     let code = Mac.status()
+    let i = Mac.response_slot().to_u64()
+    let connecting = a.page == .Connect && !a.background
+    if !connecting {
+        if i >= a.accounts.len() { return }
+        let c = a.profile.accounts[i]
+        route_account(c, i)
+        a.pending.profile.account = c.id.clone()
+        a.pending.level = a.accounts[i].level
+        a.pending.plan = a.accounts[i].plan
+        a.detecting = a.accounts[i].detecting
+        a.accounts[i].detecting = false
+    }
     if a.detecting {
         a.detecting = false
         if code != -1 {
@@ -160,72 +276,180 @@ priv fn received(mut a: App) needs { Mac } {
             if plan.kind == PLAN_PAID && !valid_cycle(plan, a.pending.now) { plan = Plan {} }
             plan.checked = a.pending.now
             a.pending.plan = plan
-            Mac.send(request(a.pending), a.use_field)
+            if !connecting { a.accounts[i].plan = plan }
+            Mac.send(request(a.pending), if connecting { a.use_field } else { access_mode(a, i) })
             return
         }
+    }
+    let data = Snapshot {}
+    let error = http_error(code)
+    if code == 200 || code == 400 {
+        let body = read_mac(2)
+        data = parse(a.pending, body) catch {
+            problem => {
+                if problem is .Fields && a.pending.level < 2 {
+                    a.pending.level += 1
+                    if !connecting { a.accounts[i].level = a.pending.level }
+                    Mac.send(request(a.pending), if connecting { a.use_field } else { access_mode(a, i) })
+                    return
+                }
+                error = explain(problem)
+                Snapshot {}
+            }
+        }
+        if code == 200 && data.now > 0 { error = "" }
+        if code != 200 { data = Snapshot {} }
+    }
+    if !connecting {
+        finish_read(mut a, i, move data, error, code == -1)
+        return
     }
     a.busy = false
-    a.needs_access = code == -1
-    if a.use_field == 2 {
-        a.use_field = 0
-        if code == 200 && a.profile.watch { Mac.poll() }
-    }
-    if code != 200 && code != 400 {
-        a.error = http_error(code)
+    if !error.is_empty() { a.error = error; return }
+    a.draft.account = a.draft.accounts[0].id.clone()
+    if Mac.save(std.json.encode(a.draft), a.use_field) != 1 {
+        a.error = "Couldn’t save to Keychain. Unlock it and try again."
         return
     }
-    let data = read_mac(2)
-    let snapshot = parse(a.pending, data) catch {
-        problem => {
-            if problem is .Fields && a.pending.level < 2 {
-                a.pending.level += 1
-                a.busy = true
-                Mac.send(request(a.pending), a.use_field)
-            } else {
-                a.error = explain(problem)
-            }
-            return
-        }
-    }
-    if code != 200 { a.error = http_error(code); return }
-    if a.background {
-        a.snapshot = snapshot
-        a.level = a.pending.level
-        return
-    }
-    if a.page == .Connect {
-        if Mac.save(std.json.encode(a.pending.profile), a.use_field) != 1 {
-            a.error = "Couldn’t save to Keychain. Unlock it and try again."
-            return
-        }
-        a.profile = a.pending.profile.clone()
+    a.profile = a.draft.clone()
+    a.editing = false
+    a.adding = false
+    a.use_field = 0
+    a.recheck = false
+    Mac.clear()
+    reset_accounts(mut a)
+    a.accounts[i].plan = data.plan
+    a.accounts[i].level = a.pending.level
+    a.accounts[i].count = data.workers.len()
+    monitor_accounts(a)
+    Mac.schedule(cadence(a.profile.refresh))
+    a.page = .Overview
+    if multiple(a) { reload(mut a, a.pending.now) }
+    else { accept(mut a, move data) }
+}
+
+priv fn save_settings(mut a: App, now: i64) needs { Mac } {
+    let change_watch = a.profile.watch != a.draft.watch || a.profile.refresh != a.draft.refresh || a.editing
+    a.draft.account = a.draft.accounts[0].id.clone()
+    if Mac.save(std.json.encode(a.draft), 0) != 1 { a.error = "Couldn’t save settings."; return }
+    a.profile = a.draft.clone()
+    a.offset = a.offset / worker_step(a) * worker_step(a)
+    if change_watch {
         a.history = History {}
-        a.cache = Snapshot {}
-        Mac.watch(a.profile.account, if a.profile.watch { 1 } else { 0 }, if a.profile.refresh == 3 { 0 } else { 1 })
-        Mac.clear()
+        monitor_accounts(a)
         Mac.schedule(cadence(a.profile.refresh))
-        a.offset = 0
     }
-    a.level = a.pending.level
-    accept(mut a, move snapshot)
+    Mac.clear()
+    a.error = ""
+    a.editing = false
+    a.adding = false
+    a.page = if a.snapshot.worker.is_empty() { .Overview } else { .Details }
+    if a.snapshot.now == 0 { reload(mut a, now) }
+}
+
+// Discard interactive Keychain authorization with its originating read.
+// A later automatic refresh must always start without prompt permission.
+priv fn cancel_read(mut a: App) needs { Mac } {
+    Mac.cancel()
+    a.busy = false
+    a.background = false
+    a.recheck = false
+    a.use_field = 0
+    a.detecting = false
+    a.batch = false
+    a.combined = Snapshot {}
 }
 
 priv fn settings(mut a: App) needs { Mac } {
-    Mac.cancel()
+    cancel_read(mut a)
     Mac.clear()
-    a.use_field = 0
     if a.preview { a.snapshot = Snapshot {}; a.offset = 0; a.history = History {}; a.cache = Snapshot {} }
     a.preview = false
     a.account_tab = false
+    a.adding = false
+    a.editing = false
+    a.edit_index = 0
+    a.search = ""
+    a.pin = false
     a.resizing = false
-    a.busy = false
     a.page = .Connect
     a.error = ""
     a.draft = a.profile.clone()
 }
 
+priv fn switch_scope(mut a: App, scope: u64, now: i64) needs { Mac } {
+    a.page = a.picker_from
+    a.search = ""
+    if scope == a.scope { return }
+    cancel_read(mut a)
+    a.scope = scope
+    a.history = History {}
+    scope_history(a)
+    a.history_offset = 0
+    a.offset = 0
+    a.cache = Snapshot {}
+    a.snapshot = Snapshot { range: a.snapshot.range }
+    reload(mut a, now)
+}
+
+priv fn edit_connection(mut a: App, i: u64) needs { Mac } {
+    Mac.clear()
+    a.editing = true
+    a.adding = i == a.profile.accounts.len()
+    a.edit_index = i
+    a.pin = !a.adding && a.profile.accounts[i].pinned
+    a.draft.account = if a.adding { "" } else { a.profile.accounts[i].id.clone() }
+    a.error = ""
+}
+
+priv fn cancel_edit(mut a: App) needs { Mac } {
+    cancel_read(mut a)
+    Mac.clear()
+    a.editing = false
+    a.adding = false
+    a.edit_index = 0
+    a.pin = false
+    a.draft.account = a.profile.account.clone()
+    a.draft.accounts = a.profile.accounts.clone()
+    a.error = ""
+}
+
+priv fn disconnect(mut a: App, now: i64) needs { Mac } {
+    if a.edit_index >= a.profile.accounts.len() { return }
+    let p = a.profile.clone()
+    p.accounts.clear()
+    for i in 0..a.profile.accounts.len() {
+        if i != a.edit_index { p.accounts.push(a.profile.accounts[i].clone()) }
+    }
+    if !p.accounts.is_empty() { p.account = p.accounts[0].id.clone() }
+    route_account(a.profile.accounts[a.edit_index], a.edit_index)
+    if Mac.remove(if p.accounts.is_empty() { "" } else { std.json.encode(p) }) != 1 {
+        a.error = "Unlock Keychain to remove the saved token."
+        return
+    }
+    Mac.schedule(0)
+    Mac.watch("", 0, 0)
+    Mac.clear()
+    a = App {}
+    a.update = Mac.update_status()
+    if p.accounts.is_empty() { Mac.appearance(0); return }
+    a.profile = p
+    Mac.appearance(a.profile.appearance)
+    reset_accounts(mut a)
+    monitor_accounts(a)
+    Mac.schedule(cadence(a.profile.refresh))
+    a.page = .Overview
+    reload(mut a, now)
+}
+
 fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
-    if code == DISMISS_NOTE { a.changelog = false; return }
+    if code == DISMISS_NOTE { a.changelog.clear(); return }
+    if code == TOGGLE_NOTE && (a.page == .Connect || a.page == .Confirm) {
+        // Opening the bundled notes manually never changes the upgrade marker.
+        if a.changelog.is_empty() { a.changelog = release_lines(read_mac(6)) }
+        else { a.changelog.clear() }
+        return
+    }
     if code == UPDATE_EVENT || code == RESTART {
         if code == RESTART && a.update == 1 && !a.preview && (a.page == .Overview || a.page == .Connect) {
             Mac.restart()
@@ -240,6 +464,8 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
     }
     if code == FILTER {
         if a.page == .All { a.filter = read_mac(3); a.offset = 0 }
+        if a.page == .History { a.filter = read_mac(3); a.history_offset = 0 }
+        if a.page == .Picker || a.page == .Connect { a.search = read_mac(3) }
         return
     }
     if code == RESPONSE {
@@ -251,7 +477,7 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
         } else { received(mut a) }
         return
     }
-    if a.needs_access && (code == TICK || code == OPENED) { return }
+    if access_needed(a) && (!combined(a) || !a.snapshot.worker.is_empty()) && (code == TICK || code == OPENED) { return }
     if code == TICK && (a.page == .Connect || a.page == .Confirm) {
         if !a.busy && !a.profile.account.is_empty() && Mac.visible() == 0 {
             a.background = true
@@ -261,22 +487,44 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
         }
         return
     }
-    if a.background {
-        Mac.cancel()
-        a.busy = false
-        a.background = false
+    if a.background { cancel_read(mut a) }
+    if code == MANAGE { settings(mut a); a.account_tab = true; return }
+    if code == PICKER && multiple(a) {
+        // The picker is a view over the existing scope. Do not cancel its
+        // pending read until the user actually chooses a different scope.
+        a.picker_from = a.page
+        a.search = ""
+        a.page = .Picker
+        return
+    }
+    if a.page == .Picker && code != TICK && code != OPENED {
+        if code == BACK { a.page = a.picker_from; return }
+        if code == ALL_ACCOUNTS { switch_scope(mut a, 0, now) }
+        if code >= SELECT_ACCOUNT && (code - SELECT_ACCOUNT).to_u64() < a.profile.accounts.len() {
+            switch_scope(mut a, (code - SELECT_ACCOUNT).to_u64() + 1, now)
+        }
+        return
     }
     if code == DASHBOARD {
-        Mac.link("https://dash.cloudflare.com/${a.profile.account}/workers-and-pages")
+        let i = if opening_worker(a) { a.owner } else if !a.snapshot.worker.is_empty() { a.snapshot.owner } else { scoped_index(a) }
+        let id = if i < a.profile.accounts.len() { a.profile.accounts[i].id.clone() } else { a.profile.account.clone() }
+        Mac.link("https://dash.cloudflare.com/${id}/workers-and-pages")
         return
     }
     if code == TOKENS || code == GUIDE { Mac.guide(if code == TOKENS { 1 } else { 0 }); return }
     if code == MANAGE_TOKENS { Mac.link("https://dash.cloudflare.com/profile/api-tokens"); return }
     if code == OPTIONS { settings(mut a); return }
+    if code == CANCEL_EDIT && a.page == .Connect { cancel_edit(mut a); return }
     if code == BACK {
         let opening = opening_worker(a)
-        Mac.cancel()
-        a.busy = false
+        if (a.page == .All || a.page == .History) && a.snapshot.now == 0 {
+            // A new scope has no cached dashboard. Keep its initial read or
+            // error visible on Back, without retaining manual authorization.
+            a.page = .Overview
+            if a.busy && a.recheck { cancel_read(mut a); reload(mut a, now) }
+            return
+        }
+        cancel_read(mut a)
         a.error = ""
         if opening { return }
         if a.page == .Confirm { a.page = .Connect; return }
@@ -285,7 +533,7 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
             Mac.appearance(a.profile.appearance)
             a.page = if a.snapshot.worker.is_empty() { .Overview } else { .Details }
             a.use_field = 0
-            if a.needs_access { a.error = http_error(-1) }
+            if access_needed(a) && !combined(a) { a.error = http_error(-1) }
             else if a.snapshot.now == 0 { reload(mut a, now) }
             return
         }
@@ -293,16 +541,18 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
         if a.page == .Details {
             if a.snapshot.worker.is_empty() { a.page = .Overview; return }
             let range = a.snapshot.range
-            if a.cache.now > 0 && a.cache.range == range &&
+            if a.cache.now > 0 && a.cache.range == range && (combined(a) || (
                 period(a.cache.plan, a.cache.now).start == period(a.snapshot.plan, a.snapshot.now).start &&
                 a.cache.plan.kind == a.snapshot.plan.kind && a.cache.plan.start == a.snapshot.plan.start &&
-                a.cache.plan.end == a.snapshot.plan.end {
+                a.cache.plan.end == a.snapshot.plan.end)) {
                 let prev = std.mem.replace(mut a.cache, Snapshot {})
                 // Worker queries also refresh account usage. Avoid rolling the
                 // menu value back to an earlier total when returning.
-                prev.usage.requests = a.snapshot.usage.requests
-                prev.usage.cpu = a.snapshot.usage.cpu
-                prev.plan = a.snapshot.plan
+                if !combined(a) {
+                    prev.usage.requests = a.snapshot.usage.requests
+                    prev.usage.cpu = a.snapshot.usage.cpu
+                    prev.plan = a.snapshot.plan
+                }
                 a.snapshot = prev
                 a.page = if a.from_list { .All } else { .Overview }
                 if !a.preview && now - a.snapshot.now >= 60 && a.profile.refresh != 3 { reload(mut a, now) }
@@ -323,9 +573,7 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
         if range == displayed_range(a) && a.error.is_empty() { return }
         let name = if opening_worker(a) { a.pending.worker.clone() } else { a.snapshot.worker.clone() }
         if a.busy {
-            Mac.cancel()
-            a.busy = false
-            a.detecting = false
+            cancel_read(mut a)
             if range == a.snapshot.range && name == a.snapshot.worker { return }
         }
         if !a.from_list { a.offset = 0 }
@@ -335,21 +583,19 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
     }
     if a.busy { return }
     if a.page == .Confirm {
-        if code == CONFIRM {
-            if Mac.forget() == 1 {
-                Mac.schedule(0)
-                Mac.watch("", 0, 0)
-                Mac.clear()
-                Mac.appearance(0)
-                a = App {}
-                a.update = Mac.update_status()
-            } else { a.error = "Unlock Keychain to remove the saved token." }
-        }
+        if code == CONFIRM { disconnect(mut a, now) }
         return
     }
     if a.page == .Connect {
+        if code == ADD_ACCOUNT && a.account_tab { edit_connection(mut a, a.profile.accounts.len()); return }
+        if code >= SELECT_ACCOUNT && a.account_tab && (code - SELECT_ACCOUNT).to_u64() < a.profile.accounts.len() {
+            edit_connection(mut a, (code - SELECT_ACCOUNT).to_u64())
+            return
+        }
+        if code == PIN && a.editing { a.pin = !a.pin; return }
         if code == GITHUB { Mac.link("https://github.com/rezaularif/Cloudy"); return }
         if code == GENERAL_TAB || code == ACCOUNT_TAB {
+            if a.editing { cancel_edit(mut a) }
             a.account_tab = code == ACCOUNT_TAB
             a.resizing = false
             return
@@ -363,24 +609,9 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
         }
         if code == STARTUP && !a.profile.account.is_empty() { Mac.startup(); return }
         if code == CONNECT {
-            // A display preference change never requires another API read.
-            let saved = !a.profile.account.is_empty() && !a.preview
-            let unchanged = saved && a.profile.account == read_mac(1).trim() && Mac.validate_token() == 0
-            if unchanged {
-                let change_watch = a.profile.watch != a.draft.watch || a.profile.refresh != a.draft.refresh
-                if Mac.save(std.json.encode(a.draft), 0) != 1 { a.error = "Couldn’t save settings."; return }
-                a.profile = a.draft.clone()
-                if change_watch {
-                    a.history = History {}
-                    Mac.watch(a.profile.account, if a.profile.watch { 1 } else { 0 }, if a.profile.refresh == 3 { 0 } else { 1 })
-                    Mac.schedule(cadence(a.profile.refresh))
-                }
-                Mac.clear()
-                a.page = if a.snapshot.worker.is_empty() { .Overview } else { .Details }
-                a.error = ""
-                if a.needs_access { a.error = http_error(-1) }
-                else if a.snapshot.now == 0 { reload(mut a, now) }
-            } else { a.account_tab = true; connect(mut a, now) }
+            if !a.account_tab && !a.profile.account.is_empty() { save_settings(mut a, now) }
+            else if multiple(a) && !a.editing { save_settings(mut a, now) }
+            else { connect(mut a, now) }
         }
         if code >= APPEARANCE && code <= APPEARANCE + 2 {
             a.draft.appearance = code - APPEARANCE
@@ -388,7 +619,7 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
         }
         if code == DISCONNECT { a.page = .Confirm; a.error = "" }
         if code == PREVIEW && a.profile.account.is_empty() {
-            Mac.cancel()
+            cancel_read(mut a)
             Mac.clear()
             a.page = .Overview
             show_preview(mut a, ONE_DAY, "", now)
@@ -407,6 +638,7 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
     }
     if code == HISTORY {
         a.page = .History
+        a.filter = ""
         a.history_offset = 0
         return
     }
@@ -417,7 +649,7 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
     }
     if code == REFRESH && !a.preview {
         a.recheck = true
-        if a.needs_access { a.use_field = 2 }
+        if access_needed(a) { a.use_field = 2 }
         else if a.profile.watch { Mac.poll() }
     }
     if code == REFRESH || code == TICK || code == OPENED {
@@ -446,6 +678,7 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
         if i < a.snapshot.workers.len() {
             a.tab = 0
             a.group_offset = 0
+            a.owner = a.snapshot.workers[i].owner
             let name = a.snapshot.workers[i].name.clone()
             let range = a.snapshot.range
             if a.preview {
@@ -455,11 +688,12 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
         }
     } else if code == NEXT || code == PREVIOUS {
         if a.page == .History {
-            if code == NEXT && a.history_offset + 5 < a.history.rows.len() { a.history_offset += 5 }
+            if code == NEXT && a.history_offset + 5 < history_indices(a).len() { a.history_offset += 5 }
             if code == PREVIOUS && a.history_offset >= 5 { a.history_offset -= 5 }
         } else {
-            if code == NEXT && a.offset + 10 < worker_indices(a).len() { a.offset += 10 }
-            if code == PREVIOUS && a.offset >= 10 { a.offset -= 10 }
+            let step = worker_step(a)
+            if code == NEXT && a.offset + step < worker_indices(a).len() { a.offset += step }
+            if code == PREVIOUS && a.offset >= step { a.offset -= step }
         }
     } else if code == PLAN || code == PLAN + 1 {
         if a.preview { a.preview_paid = code == PLAN + 1; reload(mut a, now) }
@@ -476,38 +710,40 @@ pub fn main() {
             a.page = .Overview
             show_preview(mut a, ONE_DAY, "", now)
         } else {
-            a.changelog = Mac.upgraded() == 1
+            if Mac.upgraded() == 1 { a.changelog = release_lines(read_mac(6)) }
             let p = saved_profile(read_mac(0))
             if valid_profile(p) {
                 a.profile = p
                 Mac.appearance(a.profile.appearance)
                 a.page = .Overview
-                Mac.watch(a.profile.account, if a.profile.watch { 1 } else { 0 }, if a.profile.refresh == 3 { 0 } else { 1 })
+                reset_accounts(mut a)
+                monitor_accounts(a)
                 Mac.schedule(cadence(a.profile.refresh))
                 reload(mut a, now)
             }
         }
-        if a.page == .Connect || a.preview || a.changelog {
+        if a.page == .Connect || a.preview || !a.changelog.is_empty() {
             render(a, now)
             Mac.show()
-            if a.changelog { Mac.note_shown() }
+            if !a.changelog.is_empty() { Mac.note_shown() }
         } else { caption(a) }
         loop {
             let code = Mac.event()
             if code == QUIT { break }
             let time = seconds()
-            if code == OPENED && Mac.visible() == 0 { a.resizing = false; a.changelog = false }
+            if code == OPENED && Mac.visible() == 0 { a.resizing = false; a.changelog.clear() }
+            let previous_page = a.page
             if code != OPENED || (a.page != .Connect && a.page != .Confirm) { handle(mut a, code, time) }
-            if a.changelog && (a.page != .Overview || opening_worker(a) || a.preview) {
-                if a.page != .Connect || !a.profile.account.is_empty() { a.changelog = false }
-            }
-            if code == BUILD_EVENT && (a.page == .Connect || a.page == .Confirm || a.page == .Details) { continue }
+            if previous_page != a.page || opening_worker(a) || a.preview { a.changelog.clear() }
+            if code == RESPONSE && a.busy { continue }
+            if a.page == .Picker && (code == RESPONSE || code == TICK) { caption(a); continue }
+            if code == BUILD_EVENT && (a.page == .Picker || a.page == .Connect || a.page == .Confirm || a.page == .Details) { continue }
             if code == OPENED || Mac.visible() == 1 {
                 render(a, time)
                 if code == OPENED { Mac.show() }
             } else { caption(a) }
         }
-        Mac.cancel()
+        cancel_read(mut a)
         Mac.watch("", 0, 0)
         Mac.schedule(0)
         Mac.clear()
