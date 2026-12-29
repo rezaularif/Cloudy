@@ -90,23 +90,26 @@ priv fn general_settings(a: App) needs { Mac } {
     Mac.symbol("contrast", "", 16, 123, 16, 1, 0)
     text("Appearance", 48, 129, 148, 13, 0, 0)
     Mac.select("System|Light|Dark", 208, 124, 172, a.draft.appearance, action(a, APPEARANCE))
-    Mac.symbol("window", "", 16, 169, 16, 1, 0)
-    text("Menu bar", 48, 175, 148, 13, 0, 0)
+    Mac.symbol("window", "", 16, 167, 16, 1, 0)
+    text("Menu bar", 48, 173, 148, 13, 0, 0)
     let choices = "Icon only|Requests used"
     if known(a) { choices.push("|Quota used (%)") }
     if paid(a) { choices.push("|Est. Workers cost") }
     let display = if (!known(a) && a.draft.display == 2) || (!paid(a) && a.draft.display == 3) { 1 } else { a.draft.display }
-    Mac.select(choices, 208, 170, 172, display, action(a, DISPLAY))
-    Mac.symbol("refresh", "", 16, 215, 16, 1, 0)
-    text("Auto-refresh", 48, 221, 150, 13, 0, 0)
-    Mac.select("Every minute|Every 5 minutes|Every 15 minutes|Manual", 208, 216, 172, a.draft.refresh, action(a, INTERVAL))
-    Mac.startup_row(261, action(a, STARTUP))
-    line(305)
-    Mac.symbol("rocket", "", 16, 317, 16, 1, 0)
-    text("Build status", 48, 323, 165, 13, 1, 0)
-    Mac.toggle(flag(a.draft.watch), action(a, WATCH))
+    Mac.select(choices, 208, 168, 172, display, action(a, DISPLAY))
+    Mac.symbol("refresh", "", 16, 211, 16, 1, 0)
+    text("Auto-refresh", 48, 217, 150, 13, 0, 0)
+    Mac.select("Every minute|Every 5 minutes|Every 15 minutes|Manual", 208, 212, 172, a.draft.refresh, action(a, INTERVAL))
+    line(252)
+    Mac.resize_row(a.draft.window_percent, flag(a.resizing), action(a, RESIZE), action(a, SIZE_STOP))
+    let shift = flag(a.resizing) * 56
+    Mac.startup_row(309 + shift, action(a, STARTUP))
+    line(350 + shift)
+    Mac.symbol("rocket", "", 16, 363 + shift, 16, 1, 0)
+    text("Build status", 48, 369 + shift, 165, 13, 1, 0)
+    Mac.toggle(365 + shift, flag(a.draft.watch), action(a, WATCH))
     let access = a.draft.watch && check_build_access(a)
-    text(BUILD_PERMISSION, 48, 346, 330, 12, flag(access), if access { 4 } else { 1 })
+    text(BUILD_PERMISSION, 48, 392 + shift, 330, 12, flag(access), if access { 4 } else { 1 })
 }
 
 priv fn account_settings(a: App) needs { Mac } {
@@ -139,9 +142,17 @@ priv fn account_settings(a: App) needs { Mac } {
     right("Saved in Keychain", 273, 441, 105, 12, 0, 1)
 }
 
+priv fn release_note() needs { Mac } {
+    Mac.art(22, 60, 356, 55, 4)
+    text("What’s new in ${read_mac(5)}", 35, 70, 292, 13, 1, 0)
+    text(read_mac(6), 35, 89, 292, 12, 0, 1)
+    Mac.shape(344, 77, 21, 21, 11, 7)
+    Mac.symbol("xmark", "Dismiss release notes", 341, 74, 13, 1, DISMISS_NOTE)
+}
+
 priv fn setup(a: App) needs { Mac } {
     let saved = !a.profile.account.is_empty()
-    let submit: i32 = (if !saved { 524 } else if a.account_tab { 496 } else { 387 }) + flag(!a.error.is_empty()) * 42
+    let submit: i32 = (if !saved { 524 } else if a.account_tab { 496 } else { 431 + flag(a.resizing) * 56 }) + flag(!a.error.is_empty()) * 42
     Mac.begin(submit + (if saved { 102 } else { 133 }), 0)
     if saved {
         Mac.art(0, 0, 400, 104, 3)
@@ -160,7 +171,7 @@ priv fn setup(a: App) needs { Mac } {
     } else {
         Mac.art(0, 0, 400, 221, 3)
         header(a)
-        Mac.art(0, 46, 400, 90, 2)
+        if a.changelog { release_note() } else { Mac.art(0, 46, 400, 90, 2) }
         center("Connect Cloudflare", 149, 24, 4, 0)
         center("See your Workers usage in the menu bar.", 184, 13, 0, 1)
         credentials(a, 244, false)
@@ -222,16 +233,16 @@ priv fn cost(m: Metrics) -> str {
     "$$$price"
 }
 
-priv fn allowance(a: App, now: i64) needs { Mac } {
+priv fn allowance(a: App, now: i64, offset: i32) needs { Mac } {
     let s = a.snapshot
     if !known(a) {
-        text(quantity(s.usage.requests), 22, 61, 245, 36, 4, 0)
-        text("requests used today", 22, 114, 228, 13, 0, 1)
-        right("${s.workers.len()}", 266, 80, 112, 21, 4, 0)
-        right("active Workers", 253, 114, 125, 12, 0, 1)
-        Mac.symbol("lock", "", 15, 149, 14, 1, 0)
-        text(if s.plan.kind == NO_BILLING { "Plan limits need Billing Read" } else { "Plan limits unavailable" }, 42, 155, 225, 12, 0, 1)
-        Mac.link_button("Token guide", "book-open", 274, 149, 111, 0, GUIDE)
+        text(quantity(s.usage.requests), 22, offset + 61, 245, 36, 4, 0)
+        text("requests used today", 22, offset + 114, 228, 13, 0, 1)
+        right("${s.workers.len()}", 266, offset + 80, 112, 21, 4, 0)
+        right("active Workers", 253, offset + 114, 125, 12, 0, 1)
+        Mac.symbol("lock", "", 15, offset + 149, 14, 1, 0)
+        text(if s.plan.kind == NO_BILLING { "Plan limits need Billing Read" } else { "Plan limits unavailable" }, 42, offset + 155, 225, 12, 0, 1)
+        Mac.link_button("Token guide", "book-open", 274, offset + 149, 111, 0, GUIDE)
         return
     }
     let cycle = period(s.plan, s.now)
@@ -242,30 +253,30 @@ priv fn allowance(a: App, now: i64) needs { Mac } {
     let amount_left = if extra { used - limit } else { limit - used }
     let main = quantity(used)
     let label = if paid(a) { "requests used this cycle" } else { "requests used today" }
-    text(main, 22, 61, 238, if main.len() > 9 { 32 } else if paid(a) { 36 } else { 40 }, 4, 0)
-    text(label, 22, 114, 240, 13, 0, 1)
+    text(main, 22, offset + 61, 238, if main.len() > 9 { 32 } else if paid(a) { 36 } else { 40 }, 4, 0)
+    text(label, 22, offset + 114, 240, 13, 0, 1)
     if paid(a) {
-        right(if s.has_cpu { cost(s.usage) } else { "—" }, 252, 78, 126, 21, 4, 0)
-        right("estimated cost", 241, 115, 137, 12, 0, 1)
-        paid_meter("Requests", used, limit, "", 144)
-        if s.has_cpu { paid_meter("CPU time", s.usage.cpu, CPU_LIMIT, " ms", 188) }
-        else { text("CPU usage unavailable · ${compact(CPU_LIMIT)} ms included", 22, 195, 356, 12, 0, 1) }
-        Mac.symbol("clock", "Billing cycle reset", 15, 220, 14, 1, 0)
-        text(if left == 0 { "Awaiting refresh" } else { "Resets ${date_label(cycle.end)} UTC" }, 41, 226, 180, 12, 0, 1)
+        right(if s.has_cpu { cost(s.usage) } else { "—" }, 252, offset + 78, 126, 21, 4, 0)
+        right("estimated cost", 241, offset + 115, 137, 12, 0, 1)
+        paid_meter("Requests", used, limit, "", offset + 144)
+        if s.has_cpu { paid_meter("CPU time", s.usage.cpu, CPU_LIMIT, " ms", offset + 188) }
+        else { text("CPU usage unavailable · ${compact(CPU_LIMIT)} ms included", 22, offset + 195, 356, 12, 0, 1) }
+        Mac.symbol("clock", "Billing cycle reset", 15, offset + 220, 14, 1, 0)
+        text(if left == 0 { "Awaiting refresh" } else { "Resets ${date_label(cycle.end)} UTC" }, 41, offset + 226, 180, 12, 0, 1)
         if extra || s.usage.cpu > CPU_LIMIT {
-            Mac.shape(226, 231, 7, 7, 2, 10)
-            text("Included", 239, 226, 64, 12, 0, 1)
-            Mac.shape(303, 231, 7, 7, 2, 21)
-            text("Overage", 315, 226, 65, 12, 0, 1)
-        } else { right("Monthly allowance", 210, 226, 168, 12, 0, 1) }
+            Mac.shape(226, offset + 231, 7, 7, 2, 10)
+            text("Included", 239, offset + 226, 64, 12, 0, 1)
+            Mac.shape(303, offset + 231, 7, 7, 2, 21)
+            text("Overage", 315, offset + 226, 65, 12, 0, 1)
+        } else { right("Monthly allowance", 210, offset + 226, 168, 12, 0, 1) }
     } else {
-        right(if left == 0 { "—" } else { "${left / 3600}h ${left % 3600 / 60}m" }, 251, 80, 127, 21, 4, 0)
-        if left > 0 { Mac.symbol("clock", "Resets at midnight UTC", 293, 109, 13, 1, 0) }
-        right(if left == 0 { "Awaiting refresh" } else { "until reset" }, 248, 115, 130, 12, 0, 1)
-        Mac.gauge(148, 17, used, limit, 0)
+        right(if left == 0 { "—" } else { "${left / 3600}h ${left % 3600 / 60}m" }, 251, offset + 80, 127, 21, 4, 0)
+        if left > 0 { Mac.symbol("clock", "Resets at midnight UTC", 293, offset + 109, 13, 1, 0) }
+        right(if left == 0 { "Awaiting refresh" } else { "until reset" }, 248, offset + 115, 130, 12, 0, 1)
+        Mac.gauge(offset + 148, 17, used, limit, 0)
         let balance = if extra { "${quantity(amount_left)} over ${grouped(limit)}" } else { "${quantity(amount_left)} of ${grouped(limit)} left" }
-        text(balance, 22, 174, 260, 12, 2, if extra { 4 } else { 1 })
-        right(ratio(used, limit), 284, 174, 94, 12, 3, if extra { 4 } else { 0 })
+        text(balance, 22, offset + 174, 260, 12, 2, if extra { 4 } else { 1 })
+        right(ratio(used, limit), 284, offset + 174, 94, 12, 3, if extra { 4 } else { 0 })
     }
 }
 
@@ -634,24 +645,28 @@ fn caption(a: App) needs { Mac } {
 
 fn render(a: App, now: i64) needs { Mac } {
     caption(a)
+    let editing = a.page == .Connect || a.page == .Confirm
+    Mac.window_size(if editing { a.draft.window_percent } else { a.profile.window_percent })
+    let offset = flag(a.changelog && a.page == .Overview && !opening_worker(a)) * 64
     let s = a.snapshot
     if a.page == .Connect { setup(a) }
     else if a.page == .Confirm { confirm(a) }
     else if s.now == 0 {
-        Mac.begin(237, 1)
-        Mac.art(0, 0, 400, 126, 3)
+        Mac.begin(237 + offset, 1)
+        Mac.art(0, 0, 400, 126 + offset, 3)
         header(a)
-        if a.busy { center("Loading Workers metrics…", 103, 15, 1, 1) }
+        if a.changelog { release_note() }
+        if a.busy { center("Loading Workers metrics…", 103 + offset, 15, 1, 1) }
         else {
-            center(if a.needs_access { "Keychain access needed" } else { "Couldn’t refresh" }, 67, 18, 1, 0)
-            warning(a.error, 107)
-            Mac.button(if a.needs_access { "Allow Keychain access" } else { "Try again" }, 22, 166, 356, 39, 1, REFRESH)
+            center(if a.needs_access { "Keychain access needed" } else { "Couldn’t refresh" }, 67 + offset, 18, 1, 0)
+            warning(a.error, 107 + offset)
+            Mac.button(if a.needs_access { "Allow Keychain access" } else { "Try again" }, 22, 166 + offset, 356, 39, 1, REFRESH)
         }
     } else if a.page == .All && !opening_worker(a) { all_workers(a, now) }
     else if a.page == .History { timeline(a, now) }
     else {
-        let y: i32 = if paid(a) { 256 } else { 207 }
-        let space = Mac.available() - y - 318
+        let y: i32 = offset + (if paid(a) { 256 } else { 207 })
+        let space = Mac.available() - y - 318 - flag(!a.error.is_empty()) * 41
         let capacity = std.num.clamp<i32>(space / 51, 1, if paid(a) { 3 } else { 4 })
         let count = std.num.min<u64>(s.workers.len(), capacity.to_u64())
         let detail = a.page == .Details || opening_worker(a)
@@ -661,7 +676,8 @@ fn render(a: App, now: i64) needs { Mac } {
         header(a)
         if detail { details(a) }
         else {
-            allowance(a, now)
+            if a.changelog { release_note() }
+            allowance(a, now, offset)
             traffic(a, y)
             workers(a, y + 224, now, count)
         }

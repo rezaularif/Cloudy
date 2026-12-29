@@ -90,6 +90,10 @@ fn captures(mut a: App) needs { Mac } {
     a.profile = Profile { account: "00000000000000000000000000000000", watch: true }
     render(a, now)
     Mac.capture("Dashboard")
+    a.changelog = true
+    render(a, now)
+    Mac.capture("WhatsNew")
+    a.changelog = false
     a.busy = true
     a.pending.range = ONE_HOUR
     render(a, now)
@@ -130,6 +134,17 @@ fn captures(mut a: App) needs { Mac } {
     for j in 0..123 { a.snapshot.workers.push(Worker { name: "storefront-api-production-us-east-$j", stats: Metrics { requests: 1000.0 - j.to_f64(), errors: 14.0 } }) }
     render(a, now)
     Mac.capture("Busy")
+    for i in 0..5 {
+        let percent = 60 + i.to_i32() * 20
+        a.profile.window_percent = percent
+        render(a, now)
+        Mac.capture("Workers-$percent")
+        a.page = .All
+        render(a, now)
+        Mac.capture("All-$percent")
+        a.page = .Overview
+    }
+    a.profile.window_percent = 100
     a.page = .All
     render(a, now)
     Mac.capture("All")
@@ -160,6 +175,14 @@ fn captures(mut a: App) needs { Mac } {
     render(a, now)
     Mac.capture("Settings")
     Mac.capture("SettingsEnabled")
+    a.resizing = true
+    for i in 0..5 {
+        a.draft.window_percent = 60 + i.to_i32() * 20
+        render(a, now)
+        Mac.capture("Resize-${a.draft.window_percent}")
+    }
+    a.resizing = false
+    a.draft.window_percent = 100
     a.account_tab = true
     render(a, now)
     Mac.capture("SettingsAccount")

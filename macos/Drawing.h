@@ -91,6 +91,15 @@ static void sky(NSRect b,BOOL dark) {
     [NSGraphicsContext restoreGraphicsState];
 }
 static void artwork(NSRect b,int kind,BOOL dark) {
+    if(kind==4) {
+        [NSGraphicsContext saveGraphicsState];
+        NSShadow *shadow=[NSShadow new];
+        shadow.shadowColor=[NSColor.blackColor colorWithAlphaComponent:dark?.24:.08];
+        shadow.shadowBlurRadius=9;shadow.shadowOffset=NSMakeSize(0,-2);[shadow set];
+        fill(b,12,dark?ink(7):[ink(6) colorWithAlphaComponent:.95]);
+        [NSGraphicsContext restoreGraphicsState];
+        return;
+    }
     if(kind==3){sky(b,dark);return;}
     if(kind==1) {
         static NSImage *badge;
@@ -157,7 +166,8 @@ typedef void (^Paint)(BOOL dark);
 // Keep controls, chart hover and animation layers independently interactive.
 - (BOOL)wantsUpdateLayer {return [self.window isKindOfClass:NSPanel.class];}
 - (void)updateLayer {
-    NSSize size=self.bounds.size;
+    // Render the canvas at its displayed resolution, including enlargement.
+    NSSize size=self.frame.size;
     CGFloat scale=self.window.backingScaleFactor?:1;
     size_t w=ceil(size.width*scale),h=ceil(size.height*scale);
     if(!w || !h)return;
@@ -165,7 +175,7 @@ typedef void (^Paint)(BOOL dark);
     CGContextRef bitmap=CGBitmapContextCreate(NULL,w,h,8,0,space,kCGImageAlphaPremultipliedFirst|kCGBitmapByteOrder32Host);
     CGColorSpaceRelease(space);
     if(!bitmap)return;
-    CGContextTranslateCTM(bitmap,0,h);CGContextScaleCTM(bitmap,scale,-scale);
+    CGContextTranslateCTM(bitmap,0,h);CGContextScaleCTM(bitmap,w/NSWidth(self.bounds),-(CGFloat)h/NSHeight(self.bounds));
     [NSGraphicsContext saveGraphicsState];
     NSGraphicsContext.currentContext=[NSGraphicsContext graphicsContextWithCGContext:bitmap flipped:YES];
     [self.effectiveAppearance performAsCurrentDrawingAppearance:^{[self paintCanvas:self.bounds];}];

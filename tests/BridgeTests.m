@@ -250,8 +250,105 @@ static void testUpdates(void) {
     updates=nil;
 }
 
+static void testReleaseNotes(void) {
+    NSUserDefaults *defaults=[[NSUserDefaults alloc] initWithSuiteName:keyService];
+    assert(!pendingReleaseNote(defaults,12)); // Clean install
+    assert(!pendingReleaseNote(defaults,12));
+    assert(pendingReleaseNote(defaults,13));
+    assert(pendingReleaseNote(defaults,13)); // Quit before presentation
+    [defaults setInteger:13 forKey:presentedBuildKey];
+    assert(!pendingReleaseNote(defaults,13) && !pendingReleaseNote(defaults,12));
+    assert(pendingReleaseNote(defaults,14));
+    [defaults removeObjectForKey:presentedBuildKey];
+    [defaults setObject:[NSData data] forKey:profileKey];
+    assert(pendingReleaseNote(defaults,13)); // Legacy connected profile
+    [defaults removeObjectForKey:profileKey];
+    [defaults setObject:[NSDate date] forKey:@"SULastCheckTime"];
+    assert(pendingReleaseNote(defaults,13)); // Disconnected Sparkle user
+    [defaults removePersistentDomainForName:keyService];
+    assert(cloudy_upgraded()==0 && cloudy_read(6,NULL,0)>0);
+}
+
+static NSEvent *sliderMouse(WindowSlider *slider,NSEventType type,CGFloat step,CGFloat y) {
+    NSPoint point=[slider convertPoint:NSMakePoint(21+78.5*step,y) toView:nil];
+    return [NSEvent mouseEventWithType:type location:point modifierFlags:0 timestamp:0
+        windowNumber:panel.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+}
+static void testWindowSizing(void) {
+    NSInteger locked=2;
+    assert(magneticPosition(2.2,&locked)==2 && locked==2);
+    assert(magneticPosition(2.3,&locked)>2 && locked<0);
+    assert(magneticPosition(2.75,&locked)>2.75 && locked<0);
+    assert(magneticPosition(2.88,&locked)==3 && locked==3);
+    assert(magneticPosition(2.81,&locked)==3);
+    assert(magneticPosition(2.5,&locked)==2.5 && locked<0);
+    assert(magneticPosition(-1,&locked)==0 && magneticPosition(5,&locked)==4);
+    cloudy_window_size(140);
+    assert(scaleFor(NSMakeRect(0,0,370,594))*400<=358);
+    cloudy_window_size(101);
+    assert(requestedScale==1);
+    cloudy_begin(533,0);
+    cloudy_resize_row(100,0,93,100);
+    assert(root.subviews.count==1);
+    ResizeRow *row=(ResizeRow *)root.subviews.lastObject;
+    assert([row.title isEqual:@"Resize"]);
+    [row sendAction:row.action to:row.target];
+    assert(cloudy_event()==93);
+    cloudy_finish();
+    cloudy_show();
+    for(int i=0;i<5;i++) {
+        int percent=60+i*20;
+        cloudy_window_size(percent);
+        cloudy_begin(589,0);
+        cloudy_resize_row(percent,1,93,100);
+        cloudy_finish();
+        [panel displayIfNeeded];
+        WindowSlider *slider=(WindowSlider *)root.subviews.lastObject;
+        assert([slider isKindOfClass:WindowSlider.class] && panel.firstResponder==slider);
+        assert([slider.accessibilityValue integerValue]==percent);
+        CGFloat fit=MIN(percent/100.0,(NSWidth(availableFrame())-12)/400);
+        assert(panel.visible && NSWidth(panel.frame)==floor(400*fit));
+        assert(NSEqualSizes(viewport.frame.size,panel.frame.size));
+        assert(fabs(NSWidth(root.bounds)-400)<.001 && fabs(NSHeight(root.bounds)-589)<.001);
+        assert(NSContainsRect(availableFrame(),panel.frame));
+        assert(NSWidth(root.frame)==floor(400*fit) && NSHeight(root.frame)==ceil(589*fit));
+        NSRect before=panel.frame;
+        int next=(i+1)%5;
+        [NSApp postEvent:sliderMouse(slider,NSEventTypeLeftMouseUp,next,40) atStart:YES];
+        [NSApp postEvent:sliderMouse(slider,NSEventTypeLeftMouseDragged,next+.1,17) atStart:YES];
+        [slider mouseDown:sliderMouse(slider,NSEventTypeLeftMouseDown,i,17)];
+        assert(NSEqualRects(before,panel.frame) && events.count==1);
+        assert(cloudy_event()==100+next && slider.selected==next);
+        if(next>0){
+            [slider accessibilityPerformDecrement];assert(cloudy_event()==100+i);
+            [slider accessibilityPerformIncrement];assert(cloudy_event()==100+next);
+        }
+        int key=next==4?123:124;
+        NSEvent *arrow=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+            timestamp:0 windowNumber:panel.windowNumber context:nil characters:@"" charactersIgnoringModifiers:@""
+            isARepeat:NO keyCode:key];
+        [slider keyDown:arrow];
+        assert(cloudy_event()==100+next+(key==123?-1:1));
+        [NSApp postEvent:sliderMouse(slider,NSEventTypeLeftMouseUp,next,40) atStart:YES];
+        [slider mouseDown:sliderMouse(slider,NSEventTypeLeftMouseDown,next,40)];
+        assert(cloudy_event()==100+next);
+        printf("Resize %d%%: %.0f x %.0f, drag and step passed.\n",percent,NSWidth(panel.frame),NSHeight(panel.frame));
+    }
+    // A tall document scrolls vertically inside the display and returns to
+    // the top when navigating to a different page.
+    cloudy_begin(cloudy_available()+300,4);
+    cloudy_finish();
+    assert(NSHeight(root.frame)>NSHeight(panel.frame) && NSContainsRect(availableFrame(),panel.frame));
+    [root scrollRectToVisible:NSMakeRect(20,NSHeight(root.bounds)-50,360,50)];
+    assert(viewport.contentView.bounds.origin.y>0);
+    cloudy_window_size(100);
+    cloudy_begin(533,0);
+    assert(viewport.contentView.bounds.origin.y==0);
+    dismissPanel();
+}
+
 static void testGeneralControls(void) {
-    cloudy_begin(489,0);
+    cloudy_begin(533,0);
     cloudy_settings_tabs(0,89);
     SettingsTab *tab=(SettingsTab *)root.subviews.lastObject;
     assert(tab.cloudflare && !tab.chosen);
@@ -267,9 +364,9 @@ static void testGeneralControls(void) {
         assert(cloudy_event()==85+i);
     }
     for(int active=0;active<2;active++){
-        cloudy_toggle(active,80);
+        cloudy_toggle(365,active,80);
         NSSwitch *toggle=(NSSwitch *)root.subviews.lastObject;
-        assert(toggle.state==active && NSMaxY(toggle.frame)<387);
+        assert(toggle.state==active && NSMaxY(toggle.frame)<431);
         [toggle sendAction:toggle.action to:toggle.target];
         assert(cloudy_event()==80+!active);
         [toggle removeFromSuperview];
@@ -422,6 +519,7 @@ int main(void) { @autoreleasepool {
     testTokenGuide();
     testStartupGuide();
     testUpdates();
+    testReleaseNotes();
     assert(syncAnimation(NO).animations.count==2 && fabs(syncAnimation(NO).duration-1.2)<0.001);
     assert(syncAnimation(YES).animations.count==3 && syncAnimation(YES).duration==syncAnimation(NO).duration);
     cloudy_begin(380,1);
@@ -438,6 +536,7 @@ int main(void) { @autoreleasepool {
     cloudy_begin(451,4);assert(search.superview==root && [search.stringValue isEqual:@"worker"]);
     cloudy_begin(500,1);assert(!search && !root.subviews.count);
     mode=0;
+    testWindowSizing();
     testSettingsFocus();
     testRefreshShortcut();
     cloudy_appearance(2);assert([NSApp.appearance.name isEqual:NSAppearanceNameDarkAqua]);

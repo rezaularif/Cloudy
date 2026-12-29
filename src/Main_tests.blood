@@ -85,6 +85,20 @@ test "legacy profiles preserve settings and never opt in automatically" {
     let p = std.json.decode<Profile>(r#"{"account":"0123456789abcdef0123456789abcdef","paid":true,"day":5,"refresh":2,"display":1}"#)?
     assert !std.json.encode(p).contains("paid") && !std.json.encode(p).contains("day")
     assert !p.watch && p.refresh == 2 && p.appearance == 0
+    assert p.window_percent == 100
+}
+
+test "window sizes survive a restart without changing the account" {
+    let p = Profile { account: "0123456789abcdef0123456789abcdef", appearance: 2, refresh: 3 }
+    for i in 0..5 {
+        p.window_percent = 60 + i.to_i32() * 20
+        let saved = std.json.decode<Profile>(std.json.encode(p))?
+        assert valid_profile(saved) && saved.window_percent == p.window_percent
+        assert saved.appearance == 2 && saved.refresh == 3 && saved.account == p.account
+    }
+    p.window_percent = 113
+    let safe = saved_profile(std.json.encode(p))
+    assert safe.window_percent == 100 && safe.account == p.account && valid_profile(safe)
 }
 
 test "appearance survives restart and invalid choices are rejected" {

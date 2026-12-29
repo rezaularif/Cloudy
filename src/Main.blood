@@ -22,6 +22,8 @@ struct App {
     preview: bool = false
     preview_paid: bool = false
     account_tab: bool = false
+    resizing: bool = false
+    changelog: bool = false
     detecting: bool = false
     recheck: bool = false
     offset: u64 = 0
@@ -215,6 +217,7 @@ priv fn settings(mut a: App) needs { Mac } {
     if a.preview { a.snapshot = Snapshot {}; a.offset = 0; a.history = History {}; a.cache = Snapshot {} }
     a.preview = false
     a.account_tab = false
+    a.resizing = false
     a.busy = false
     a.page = .Connect
     a.error = ""
@@ -222,6 +225,7 @@ priv fn settings(mut a: App) needs { Mac } {
 }
 
 fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
+    if code == DISMISS_NOTE { a.changelog = false; return }
     if code == UPDATE_EVENT || code == RESTART {
         if code == RESTART && a.update == 1 && !a.preview && (a.page == .Overview || a.page == .Connect) {
             Mac.restart()
@@ -345,7 +349,18 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
     }
     if a.page == .Connect {
         if code == GITHUB { Mac.link("https://github.com/rezaularif/Cloudy"); return }
-        if code == GENERAL_TAB || code == ACCOUNT_TAB { a.account_tab = code == ACCOUNT_TAB; return }
+        if code == GENERAL_TAB || code == ACCOUNT_TAB {
+            a.account_tab = code == ACCOUNT_TAB
+            a.resizing = false
+            return
+        }
+        if !a.account_tab && !a.profile.account.is_empty() {
+            if code == RESIZE { a.resizing = !a.resizing; return }
+            if a.resizing && code >= SIZE_STOP && code <= SIZE_STOP + 4 {
+                a.draft.window_percent = 60 + (code - SIZE_STOP) * 20
+                return
+            }
+        }
         if code == STARTUP && !a.profile.account.is_empty() { Mac.startup(); return }
         if code == CONNECT {
             // A display preference change never requires another API read.
@@ -461,7 +476,8 @@ pub fn main() {
             a.page = .Overview
             show_preview(mut a, ONE_DAY, "", now)
         } else {
-            let p = std.json.decode<Profile>(read_mac(0)) ?? Profile {}
+            a.changelog = Mac.upgraded() == 1
+            let p = saved_profile(read_mac(0))
             if valid_profile(p) {
                 a.profile = p
                 Mac.appearance(a.profile.appearance)
@@ -471,13 +487,20 @@ pub fn main() {
                 reload(mut a, now)
             }
         }
-        if a.page == .Connect || a.preview { render(a, now); Mac.show() }
-        else { caption(a) }
+        if a.page == .Connect || a.preview || a.changelog {
+            render(a, now)
+            Mac.show()
+            if a.changelog { Mac.note_shown() }
+        } else { caption(a) }
         loop {
             let code = Mac.event()
             if code == QUIT { break }
             let time = seconds()
+            if code == OPENED && Mac.visible() == 0 { a.resizing = false; a.changelog = false }
             if code != OPENED || (a.page != .Connect && a.page != .Confirm) { handle(mut a, code, time) }
+            if a.changelog && (a.page != .Overview || opening_worker(a) || a.preview) {
+                if a.page != .Connect || !a.profile.account.is_empty() { a.changelog = false }
+            }
             if code == BUILD_EVENT && (a.page == .Connect || a.page == .Confirm || a.page == .Details) { continue }
             if code == OPENED || Mac.visible() == 1 {
                 render(a, time)

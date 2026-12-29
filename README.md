@@ -23,6 +23,12 @@ Hover over the menu bar icon to see your estimated requests used and how many ar
 
 The large number is requests used today on Free, or used this cycle on Paid. The line under the meter shows the remaining allowance or overage. On shorter displays the list shows fewer rows. Use **View all** to reach every returned Worker. Taller views scroll.
 
+## Window size
+
+Open **Settings → General → Window size → Resize**. Drag the slider, click a percentage, or use the arrow keys. The slider snaps to 60%, 80%, 100%, 120%, or 140%. The window changes size when you release the slider. At 100% the panel is 400 points wide. The menu bar icon stays the same size.
+
+**Done** hides the slider. Choose **Save changes** to keep the size across launches or **Cancel** to restore the saved size. Cloudy keeps the panel inside the current display and lets you scroll when needed.
+
 ## Open at login
 
 Cloudy starts automatically only if you add it to Login Items. Open the installed app from Applications, then choose **Settings → General → Startup → Open at Login**. Drag the Cloudy icon from the floating guide into **Open at Login** in System Settings. You can also click **+** under the list and choose Cloudy in Applications. Check that Cloudy appears in the list once.
@@ -57,6 +63,8 @@ Cloudy queries Cloudflare's management APIs directly. A refresh never invokes yo
 
 Official builds check for a new signed release in the background. Once Cloudy has downloaded and verified an update, a green **Click to update** button appears beside the refresh arrow. Hover over it to see the new version. Click once to install the update and restart Cloudy. The button reads **Updating…** until Cloudy closes. You can also keep monitoring and let the update finish when you quit. Settings shows the installed version. A missing release, unreachable feed or failed check leaves the dashboard alone.
 
+On the first launch after an update, Cloudy opens with a short **What’s new** note showing the installed version and what changed. Close the note with **×** or dismiss the panel. The note appears once per updated build and works offline.
+
 Cloudy uses [Sparkle](https://sparkle-project.org/) to check the latest stable GitHub Release, normally every four hours. The signed feed is bound to this app and the downloaded disk image must have a valid update signature before extraction. An ordinary branch push does not update installed copies.
 
 ## Privacy
@@ -84,7 +92,7 @@ open build/Cloudy.app
 For a fork, set `CLOUDY_UPDATE_REPOSITORY=owner/repo` and `CLOUDY_UPDATE_PUBLIC_KEY` to your own Sparkle public key before building. Set `CLOUDY_UPDATE_REPOSITORY=` to omit the updater. The repository and public key are embedded at build time. Keep the same signing team, app identifier and update key for successive releases. Never put private keys in source control.
 
 1. Run `sdk=$(sh tools/sparkle.sh)` and `"$sdk/bin/generate_keys" --account app.cloudy.workers` once to provision a signing key in Keychain. The default signing account is `app.cloudy.workers`. Override it with `SPARKLE_ACCOUNT` if needed.
-2. In `macos/Info.plist`, set `CFBundleShortVersionString` to the public version and increase `CFBundleVersion` for every build you distribute. Sparkle uses the internal build number to order updates, even when the public version starts over. Run `./test.sh`, then `./build.sh --dmg` with a Developer ID Application identity.
+2. In `macos/Info.plist`, set `CFBundleShortVersionString` to the public version and increase `CFBundleVersion` for every build you distribute. Set `CloudyReleaseNote` to one short plain-text sentence that fits below the version heading. Sparkle uses the internal build number to order updates, even when the public version starts over. Run `./test.sh`, then `./build.sh --dmg` with a Developer ID Application identity.
 3. Use `xcrun notarytool store-credentials Cloudy` to save a notary profile, or supply an existing profile name through `NOTARY_PROFILE`. Run `tools/prepare-release.sh` to submit the DMG, staple and validate the ticket, then sign the final image and feed.
 4. Publish `Cloudy.dmg` and `appcast.xml` from the matching `build/releases/v<version>/` directory together in a stable GitHub Release tagged `v<version>`. Leave the filenames unchanged. Do not edit the signed feed. Check the update from an older installed copy.
 

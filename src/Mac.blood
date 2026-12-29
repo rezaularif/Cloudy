@@ -4,6 +4,10 @@ namespace cloudy
 // loop. Byte slices are borrowed for a single call. The token never crosses it.
 extern service Mac {
     fn appearance(theme: i32) = "cloudy_appearance";
+    fn window_size(percent: i32) = "cloudy_window_size";
+    fn resize_row(percent: i32, expanded: i32, toggle: i32, select: i32) = "cloudy_resize_row";
+    fn upgraded() -> i32 = "cloudy_upgraded";
+    fn note_shown() = "cloudy_note_shown";
     fn available() -> i32 = "cloudy_available";
     fn link_button(title: [u8], icon: [u8], x: i32, y: i32, w: i32, leading: i32, action: i32) = "cloudy_link_button";
     fn start() -> i32 = "cloudy_start";
@@ -32,7 +36,7 @@ extern service Mac {
     fn schedule(seconds: i32) = "cloudy_schedule";
     fn detect(account: [u8], use_field: i32) = "cloudy_detect";
     fn settings_tabs(active: i32, action: i32) = "cloudy_settings_tabs";
-    fn toggle(active: i32, action: i32) = "cloudy_toggle";
+    fn toggle(y: i32, active: i32, action: i32) = "cloudy_toggle";
     fn send(data: [u8], use_field: i32) = "cloudy_send";
     fn cancel() = "cloudy_cancel";
     fn status() -> i32 = "cloudy_status";
@@ -87,6 +91,9 @@ const GENERAL_TAB: i32 = 89
 const ACCOUNT_TAB: i32 = 90
 const GITHUB: i32 = 91
 const MANAGE_TOKENS: i32 = 92
+const RESIZE: i32 = 93
+const DISMISS_NOTE: i32 = 94
+const SIZE_STOP: i32 = 100
 
 fn read_mac(which: i32) -> str needs { Mac } {
     let probe: Vec<u8> = []; let length = Mac.read(which, mut probe)

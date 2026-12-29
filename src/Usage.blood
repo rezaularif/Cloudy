@@ -7,6 +7,14 @@ struct Profile {
     display: i32 = 1
     watch: bool = false
     appearance: i32 = 0
+    window_percent: i32 = 100
+}
+
+// A damaged display preference should never disconnect a saved account.
+fn saved_profile(data: str) -> Profile {
+    let p = std.json.decode<Profile>(data) ?? Profile {}
+    if p.window_percent < 60 || p.window_percent > 140 || p.window_percent % 20 != 0 { p.window_percent = 100 }
+    p
 }
 
 fn valid_account(id: str) -> bool {

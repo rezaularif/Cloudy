@@ -113,3 +113,28 @@ int cloudy_update_status(void) {
     return updates.restarting ? 2 : (updates.install ? 1 : 0);
 }
 void cloudy_restart(void) { @autoreleasepool { [updates restart]; } }
+
+// The summary ships in the signed app, so it is available on the first
+// launch even when the updated app starts offline. Sparkle orders builds
+// numerically, including releases where the public version started over.
+static NSString *const presentedBuildKey=@"cloudy.lastPresentedBuild";
+static BOOL pendingReleaseNote(NSUserDefaults *defaults,NSInteger build) {
+    NSInteger last=[defaults integerForKey:presentedBuildKey];
+    if(build<=last)return NO;
+    // Earlier versions did not store a build number. Check for an existing
+    // connection or a previous Sparkle run before starting the updater.
+    if(last || [defaults dataForKey:profileKey] || [defaults objectForKey:@"SULastCheckTime"] ||
+        [defaults boolForKey:@"SUHasLaunchedBefore"])return YES;
+    [defaults setInteger:build forKey:presentedBuildKey];
+    return NO;
+}
+static NSInteger currentBuild(void) {
+    return [[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] integerValue];
+}
+int cloudy_upgraded(void) { @autoreleasepool {
+    if(mode || ![[NSBundle.mainBundle objectForInfoDictionaryKey:@"CloudyReleaseNote"] length])return 0;
+    return pendingReleaseNote(NSUserDefaults.standardUserDefaults,currentBuild());
+}}
+void cloudy_note_shown(void) { @autoreleasepool {
+    if(!mode && panel.visible)[NSUserDefaults.standardUserDefaults setInteger:currentBuild() forKey:presentedBuildKey];
+}}

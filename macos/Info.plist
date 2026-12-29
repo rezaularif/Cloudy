@@ -7,8 +7,9 @@
   <key>CFBundleName</key><string>Cloudy</string>
   <key>CFBundleDisplayName</key><string>Cloudy</string>
   <key>CFBundleIconFile</key><string>Cloudy</string>
-  <key>CFBundleVersion</key><string>12</string>
-  <key>CFBundleShortVersionString</key><string>0.0.6</string>
+  <key>CFBundleVersion</key><string>13</string>
+  <key>CFBundleShortVersionString</key><string>0.0.7</string>
+  <key>CloudyReleaseNote</key><string>Resize Cloudy in General settings.</string>
   <key>SUFeedURL</key><string>https://github.com/rezaularif/Cloudy/releases/latest/download/appcast.xml</string>
   <key>SUPublicEDKey</key><string>zkGM8swuMPD1TSo66oFQbB2qKHq8HETSRqzdZs54jk0=</string>
   <key>SUEnableAutomaticChecks</key><true/>

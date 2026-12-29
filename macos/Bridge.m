@@ -21,7 +21,7 @@ static NSScrollView *viewport;
 static NSStatusItem *item;
 static NSPanel *panel;
 static NSSize panelSize;
-static CGFloat panelScale=1;
+static CGFloat requestedScale=1;
 static void dismissPanel(void);
 static void placePanel(void);
 static NSTextField *account;
@@ -200,7 +200,8 @@ void cloudy_show(void) { @autoreleasepool {
     viewport=[[NSScrollView alloc] initWithFrame:(NSRect){NSZeroPoint,panelSize}];
     viewport.drawsBackground=NO;viewport.borderType=NSNoBorder;
     viewport.scrollerStyle=NSScrollerStyleOverlay;viewport.hasVerticalScroller=YES;viewport.autohidesScrollers=YES;
-    viewport.wantsLayer=YES;viewport.layer.cornerRadius=16;viewport.layer.masksToBounds=YES;
+    viewport.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
+    viewport.wantsLayer=YES;viewport.layer.cornerRadius=16*panelSize.width/width;viewport.layer.masksToBounds=YES;
     viewport.layer.cornerCurve=kCACornerCurveContinuous;
     viewport.documentView=root;panel.contentView=viewport;
     [viewport.contentView scrollToPoint:NSZeroPoint];
@@ -233,8 +234,10 @@ static NSRect availableFrame(void) {
     return mode==2||!screen?NSMakeRect(0,0,1440,960):screen.visibleFrame;
 }
 static CGFloat scaleFor(NSRect area) {
-    CGFloat compact=NSHeight(area)<680?.90:1;
-    return MAX(.5,MIN(compact,(NSWidth(area)-12)/width));
+    return MIN(requestedScale,MAX(1,NSWidth(area)-12)/width);
+}
+void cloudy_window_size(int percent) {
+    requestedScale=(percent>=60 && percent<=140 && percent%20==0)?percent/100.0:1;
 }
 int cloudy_available(void) { @autoreleasepool {
     NSRect area=availableFrame();
@@ -247,12 +250,15 @@ void cloudy_begin(int h,int newPage) { @autoreleasepool {
     page=newPage;removeLayout();
     if(newPage!=4)search=nil;
     NSRect area=availableFrame();
-    panelScale=scaleFor(area);
+    CGFloat panelScale=scaleFor(area);
     NSSize size=NSMakeSize(floor(width*panelScale),ceil(h*panelScale));
     root.frame=(NSRect){NSZeroPoint,size};
     root.bounds=NSMakeRect(0,0,width,h);
     panelSize=NSMakeSize(size.width,MIN(size.height,NSHeight(area)-18));
-    if(panel.visible)placePanel();
+    if(panel.visible) {
+        viewport.layer.cornerRadius=16*panelScale;
+        placePanel();
+    }
     if(changed)[viewport.contentView scrollToPoint:NSZeroPoint];
 }}
 static BOOL motion(void){return mode!=2 && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;}
@@ -326,7 +332,6 @@ void cloudy_gauge(int y,int h,double used,double limit,int paid) { @autoreleasep
     [root.strokes addObject:^(BOOL dark){(void)dark;gauge(NSMakeRect(22,y,356,h),used,limit,paid);}];
 }}
 void cloudy_spark(const double *p,size_t n,int y,int tint) { @autoreleasepool {
-    if(panelScale<.95)return;
     NSData *values=[NSData dataWithBytes:p length:n*sizeof(double)];
     [root.strokes addObject:^(BOOL dark){(void)dark;spark(NSMakeRect(222,y,52,22),values,tint);}];
 }}
@@ -521,10 +526,11 @@ void cloudy_clear(void) { @autoreleasepool {
     secret=nil;account=nil;
 }}
 int64_t cloudy_read(int which, void *p,size_t n) { @autoreleasepool {
-    if (which==5) {
-        NSString *version=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
-        if (!version && mode==2) version=[NSDictionary dictionaryWithContentsOfFile:@"macos/Info.plist"][@"CFBundleShortVersionString"];
-        NSData *data=[version dataUsingEncoding:NSUTF8StringEncoding];
+    if (which==5 || which==6) {
+        NSString *key=which==5?@"CFBundleShortVersionString":@"CloudyReleaseNote";
+        NSString *value=[NSBundle.mainBundle objectForInfoDictionaryKey:key];
+        if (!value && mode==2) value=[NSDictionary dictionaryWithContentsOfFile:@"macos/Info.plist"][key];
+        NSData *data=[value dataUsingEncoding:NSUTF8StringEncoding];
         if (n && n==data.length) memcpy(p,data.bytes,n);
         return data.length;
     }
