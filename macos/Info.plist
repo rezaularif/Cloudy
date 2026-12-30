@@ -7,12 +7,10 @@
   <key>CFBundleName</key><string>Cloudy</string>
   <key>CFBundleDisplayName</key><string>Cloudy</string>
   <key>CFBundleIconFile</key><string>Cloudy</string>
-  <key>CFBundleVersion</key><string>15</string>
-  <key>CFBundleShortVersionString</key><string>0.0.9</string>
-  <key>CloudyReleaseNote</key><string>Chart six metrics per Worker.
-Compare against the prior period.
-Faster charts and lower memory.
-Smaller download and faster lists.</string>
+  <key>CFBundleVersion</key><string>16</string>
+  <key>CFBundleShortVersionString</key><string>0.0.10</string>
+  <key>CloudyReleaseNote</key><string>Up to 45% faster Worker sorting.
+~4% lower memory on average.</string>
   <key>SUFeedURL</key><string>https://github.com/rezaularif/Cloudy/releases/latest/download/appcast.xml</string>
   <key>SUPublicEDKey</key><string>zkGM8swuMPD1TSo66oFQbB2qKHq8HETSRqzdZs54jk0=</string>
   <key>SUEnableAutomaticChecks</key><true/>

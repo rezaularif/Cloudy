@@ -90,7 +90,7 @@ The password prompt is macOS checking whether this copy of Cloudy can read the s
 
 The Blood executable owns the app state, views, GraphQL and Analytics SQL queries, analytics parsing, and plan calculations. A native Objective-C bridge connects it to AppKit, URLSession, and Keychain.
 
-Use Xcode command line tools and [Blood 0.0.25](https://blood-lang.org/). The toolchain is pinned in `package.blood`. Both scripts include `~/.blood/bin` in PATH. The build downloads the SHA-256 pinned Sparkle SDK to the user cache on first use. Python 3 packages the resources. The build converts the AVIF artwork to PNG with `sips` to reduce memory use when opening Cloudy. Install [rimage](https://github.com/SalOne22/rimage) to shrink the macOS icon and setup illustration further.
+Use Xcode command line tools and [Blood 0.0.27](https://blood-lang.org/). The toolchain is pinned in `package.blood`. Both scripts include `~/.blood/bin` in PATH. The build downloads the SHA-256 pinned Sparkle SDK to the user cache on first use. Python 3 packages the resources. The build converts the AVIF artwork to PNG with `sips` to reduce memory use when opening Cloudy. Install [rimage](https://github.com/SalOne22/rimage) to shrink the macOS icon and setup illustration further.
 
 ```sh
 ./test.sh
