@@ -4,6 +4,8 @@ Check how many requests you have left, which Workers are returning errors, and w
 
 [Download Cloudy for Apple silicon](https://github.com/rezaularif/Cloudy/releases/latest/download/Cloudy.dmg) · macOS 15 or later · [Release notes](https://github.com/rezaularif/Cloudy/releases/latest)
 
+<a href="https://www.producthunt.com/products/cloudy-7?embed=true&amp;utm_source=badge-top-post-badge&amp;utm_medium=badge&amp;utm_campaign=badge-cloudy-2dc2679c-e3e2-4ddc-bb5e-7de8b4f253cb" target="_blank" rel="noopener noreferrer"><img alt="Cloudy — #4 Product of the Day on Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1387637&amp;theme=light&amp;period=daily&amp;t=1798868173685"></a>
+
 [![Cloudy in the Mac menu bar showing requests left today, error rate, CPU time, and build status for each Worker](Design/Social/Cloudy-Menu-Bar@2x.jpg)](Design/Social/Cloudy-Tour@2x.jpg)
 
 [View the full tour](Design/Social/Cloudy-Tour@2x.jpg) · [Multiple accounts](Design/Social/Product-Hunt/02-Multiple-accounts.png) · [Worker metrics](Design/Social/Product-Hunt/03-Worker-metrics.png) · [Builds and deployments](Design/Social/Product-Hunt/04-Build-status.png) · [Window size](Design/Social/Product-Hunt/06-Window-size.png)
