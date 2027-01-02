@@ -9,7 +9,6 @@
 <p align="center">
   <a href="LICENSE"><img alt="Cloudy license — MIT" src="https://img.shields.io/badge/License-MIT-187548"></a>
   <a href="https://github.com/sparkle-project/Sparkle/blob/2.11.1/LICENSE"><img alt="Sparkle licenses and third-party notices" src="https://img.shields.io/badge/Sparkle-Licenses-2360A3"></a>
-  <a href="https://nucleoapp.com/license"><img alt="Nucleo icon license" src="https://img.shields.io/badge/Icons-Nucleo-6946AD"></a>
   <a href="macos/Icons/NOTICE.txt"><img alt="Artwork and trademark credits" src="https://img.shields.io/badge/Artwork-Credits-B34814"></a>
 </p>
 
