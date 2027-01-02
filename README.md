@@ -1,13 +1,20 @@
 # Cloudy for Mac
 
+<p align="center">
+  <a href="https://www.producthunt.com/products/cloudy-7?embed=true&amp;utm_source=badge-top-post-badge&amp;utm_medium=badge&amp;utm_campaign=badge-cloudy-2dc2679c-e3e2-4ddc-bb5e-7de8b4f253cb" target="_blank" rel="noopener noreferrer"><img alt="Cloudy — #4 Product of the Day on Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1387637&amp;theme=light&amp;period=daily&amp;t=1798868173685"></a>
+</p>
+
 ![Cloudy in the Mac menu bar, showing Cloudflare Workers and Pages together across two accounts](Design/Readme/Cloudy-for-Mac.avif)
 
 <p align="center">
-  <a href="https://github.com/rezaularif/Cloudy/releases/latest/download/Cloudy.dmg"><strong>Download Cloudy for Apple silicon</strong></a> · macOS 15 or later · <a href="#connect-cloudflare">Setup</a> · <a href="https://github.com/rezaularif/Cloudy/releases/latest">Release notes</a>
+  <a href="LICENSE"><img alt="Cloudy license — MIT" src="https://img.shields.io/badge/License-MIT-187548"></a>
+  <a href="https://github.com/sparkle-project/Sparkle/blob/2.11.1/LICENSE"><img alt="Sparkle licenses and third-party notices" src="https://img.shields.io/badge/Sparkle-Licenses-2360A3"></a>
+  <a href="https://nucleoapp.com/license"><img alt="Nucleo icon license" src="https://img.shields.io/badge/Icons-Nucleo-6946AD"></a>
+  <a href="macos/Icons/NOTICE.txt"><img alt="Artwork and trademark credits" src="https://img.shields.io/badge/Artwork-Credits-B34814"></a>
 </p>
 
 <p align="center">
-  <a href="https://www.producthunt.com/products/cloudy-7?embed=true&amp;utm_source=badge-top-post-badge&amp;utm_medium=badge&amp;utm_campaign=badge-cloudy-2dc2679c-e3e2-4ddc-bb5e-7de8b4f253cb" target="_blank" rel="noopener noreferrer"><img alt="Cloudy — #4 Product of the Day on Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1387637&amp;theme=light&amp;period=daily&amp;t=1798868173685"></a>
+  <a href="https://github.com/rezaularif/Cloudy/releases/latest/download/Cloudy.dmg"><strong>Download Cloudy for Apple silicon</strong></a> · macOS 15 or later · <a href="#connect-cloudflare">Setup</a> · <a href="https://github.com/rezaularif/Cloudy/releases/latest">Release notes</a>
 </p>
 
 Cloudy gives you a read-only view of Cloudflare Workers and Pages in your Mac menu bar. Click the cloud to check your quota, see which sites are getting traffic, or find out whether a deployment went live.
