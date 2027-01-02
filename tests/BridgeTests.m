@@ -391,7 +391,7 @@ static void testWindowSizing(void) {
         assert(cloudy_event()==100+next);
         printf("Resize %d%%: %.0f x %.0f, drag and step passed.\n",percent,NSWidth(panel.frame),NSHeight(panel.frame));
         cloudy_begin(400,1);
-        cloudy_art(0,0,400,90,3);
+        cloudy_art(0,0,400,204,3); // Dashboard header ends between pixels at most sizes.
         cloudy_label("Requests",8,22,12,100,12,1,0,0);
         double values[]={0,80,20};
         cloudy_plot(values,3,18,100,364,79,0,900);
@@ -410,6 +410,8 @@ static void testWindowSizing(void) {
             IOSurfaceLock(surf,kIOSurfaceLockReadOnly,NULL);
             const uint8_t *px=IOSurfaceGetBaseAddress(surf);
             size_t bpr=IOSurfaceGetBytesPerRow(surf), sw=IOSurfaceGetWidth(surf), sh=IOSurfaceGetHeight(surf);
+            // The bare left margin must stay opaque across the header/body boundary.
+            for(size_t ry=0;ry<sh;ry++)assert(px[ry*bpr+3]==255);
             int orange=0;
             for(size_t ry=sh/4;ry<sh/2;ry++)for(size_t rx=0;rx<sw;rx++){
                 const uint8_t *p=px+ry*bpr+rx*4; // BGRA

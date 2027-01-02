@@ -395,7 +395,9 @@ static void sky(NSRect b,BOOL dark) {
             kCGImageAlphaPremultipliedFirst|kCGBitmapByteOrder32Host);
         if(!bitmap){paintSky(ctx,b,dark);return;}
         CGContextTranslateCTM(bitmap,0,h);
-        CGContextScaleCTM(bitmap,scale.width,-scale.height);
+        // Fill the rounded-up bitmap. Copying a fractional last row would
+        // replace the opaque canvas underneath with transparent pixels.
+        CGContextScaleCTM(bitmap,w/b.size.width,-(CGFloat)h/b.size.height);
         paintSky(bitmap,b,dark);
         skyImage=CGBitmapContextCreateImage(bitmap);
         CGContextRelease(bitmap);
