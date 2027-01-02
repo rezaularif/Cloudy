@@ -60,8 +60,8 @@ fn exercise(mut a: App) needs { Mac, std.sys.Host } {
     for j in 0..123 { a.snapshot.workers.push(Worker { name: "storefront-api-production-us-east-$j", stats: Metrics { requests: 1000.0 - j.to_f64(), errors: 14.0 } }) }
     render(a, now)
     Mac.capture("Busy")
-    for i in 0..5 {
-        let percent = 60 + i.to_i32() * 20
+    for i in 0..10 {
+        let percent = 60 + i.to_i32() * 10
         a.profile.window_percent = percent
         render(a, now)
         Mac.capture("Workers-$percent")
@@ -85,8 +85,8 @@ fn exercise(mut a: App) needs { Mac, std.sys.Host } {
     a.snapshot = sample(ONE_HOUR, "api-gateway", now, true)
     render(a, now)
     Mac.capture("Worker")
-    for j in 0..5 {
-        let size = 60 + j.to_i32() * 20
+    for j in 0..10 {
+        let size = 60 + j.to_i32() * 10
         a.profile.window_percent = size
         render(a, now)
         Mac.capture("WorkerMetrics-$size")
@@ -124,8 +124,8 @@ fn exercise(mut a: App) needs { Mac, std.sys.Host } {
     render(a, now)
     Mac.capture("ResizeWhatsNew")
     handle(mut a, TOGGLE_NOTE, now)
-    for i in 0..5 {
-        a.draft.window_percent = 60 + i.to_i32() * 20
+    for i in 0..10 {
+        a.draft.window_percent = 60 + i.to_i32() * 10
         render(a, now)
         Mac.capture("Resize-${a.draft.window_percent}")
     }
@@ -153,4 +153,112 @@ fn exercise(mut a: App) needs { Mac, std.sys.Host } {
     a.error = http_error(-1)
     render(a, now)
     Mac.capture("Access")
+    pages_screens(mut a, now)
+}
+
+priv fn pages_screens(mut a: App, now: i64) needs { Mac } {
+    a.page = .Pages
+    a.profile = saved_profile(r#"{"account":"00000000000000000000000000000001","dashboard":1,"watch":true}"#)
+    reset_accounts(mut a)
+    a.snapshot = sample(ONE_DAY, "", now, false)
+    a.error = ""
+    a.pages.denied = true
+    a.pages.error = "Cloudflare Pages → Read is required."
+    render(a, now)
+    Mac.capture("PagesAccess")
+    a.pages = PagesState { catalog: PageReport { now, included: 1 } }
+    render(a, now)
+    Mac.capture("PagesEmpty")
+    a.pages.catalog.projects = [PageProject { owner: 0, info: PageInfo { name: "docs", hosts: ["docs.pages.dev"] } }]
+    render(a, now)
+    Mac.capture("PagesQuiet")
+    a.page = .Connect
+    a.account_tab = true
+    a.draft = a.profile.clone()
+    render(a, now)
+    Mac.capture("PagesAccount")
+    a.pages.catalog.projects.clear()
+    a.account_tab = false
+    a.pages.catalog.views = a.snapshot.points.clone()
+    a.profile.accounts[0].name = "Work"
+    a.profile.accounts.push(Connection { id: "00000000000000000000000000000002", name: "Personal" })
+    a.accounts.push(AccountState {})
+    a.pages.catalog.included = 2
+    a.snapshot.included = 2
+    a.snapshot.workers[1].owner = 1
+    let names: Vec<str> = ["storefront", "cloudy-docs", "field-notes", "launch-preview", "status-site", "archive"]
+    let states: Vec<str> = ["success", "active", "failure", "success", "success", "idle"]
+    let views: Vec<f64> = [19483.0, 8941.0, 4210.0, 1782.0, 0.0, 0.0]
+    for i in 0..names.len() {
+        let name = names[i]
+        let production = PageDeployment { at: now - 9000, stage: "deploy", status: "success", environment: "production", branch: "main" }
+        let latest = PageDeployment { at: now - 95 - i.to_i64() * 433, stage: if i == 0 { "deploy" } else { "build" },
+            status: states[i].clone(), environment: "preview", branch: "feature/checkout" }
+        let row = PageProject { owner: if i == 2 || i >= 4 { 1 } else { 0 }, info: PageInfo { name: name.clone(), hosts: ["$name.pages.dev", "$name.example.com"], production, latest,
+            functions: if i % 2 == 0 { 1 } else { 0 } } }
+        if views[i] > 0.0 {
+            row.web = PageTraffic { available: true, count: views[i], other: std.f64.round(views[i] / 3.0), previous: 17936.0, previous_other: 6172.0,
+                points: a.snapshot.points.clone(), secondary: a.snapshot.points.clone() }
+        }
+        if i % 2 == 0 {
+            row.calls = PageTraffic { available: true, count: 8250.0 / (i + 1).to_f64(), other: 5.0, previous: 7700.0, previous_other: 7.0,
+                points: a.snapshot.points.clone(), secondary: a.snapshot.points.clone() }
+        }
+        a.pages.catalog.projects.push(row)
+    }
+    for i in 0..10 {
+        let scale = 60 + i.to_i32() * 10
+        a.profile.window_percent = scale
+        a.profile.dashboard = 2
+        a.page = .Overview
+        render(a, now)
+        Mac.capture("Both-$scale")
+        a.profile.dashboard = 1
+        a.page = .Pages
+        render(a, now)
+        Mac.capture("Pages-$scale")
+        a.page = .Projects
+        render(a, now)
+        Mac.capture("Projects-$scale")
+        a.page = .Project
+        a.pages.detail = PageReport { now, projects: [a.pages.catalog.projects[0].clone()] }
+        render(a, now)
+        Mac.capture("Project-$scale")
+    }
+    a.profile.window_percent = 100
+    a.pages.from_list = true
+    a.pages.metric = 2
+    render(a, now)
+    Mac.capture("ProjectFunctions")
+    a.pages.detail = PageReport { now, projects: [a.pages.catalog.projects[4].clone()] }
+    render(a, now)
+    Mac.capture("ProjectNoViews")
+    a.pages.metric = 0
+    a.pages.detail = PageReport { now, projects: [a.pages.catalog.projects[1].clone()] }
+    render(a, now)
+    Mac.capture("StaticProject")
+    a.page = .Overview
+    a.profile.dashboard = 2
+    a.pages.catalog.denied = true
+    a.pages.catalog.included = 1
+    render(a, now)
+    Mac.capture("BothPartial")
+    a.pages.catalog.denied = false
+    a.pages.catalog.included = 2
+    a.profile.pages_first = true
+    a.profile.charts = false
+    render(a, now)
+    Mac.capture("BothPagesFirst")
+    a.page = .Connect
+    a.account_tab = false
+    a.resizing = true
+    a.draft = a.profile.clone()
+    a.draft.charts = true
+    a.draft.pages_first = false
+    render(a, now)
+    Mac.capture("SettingsBoth")
+    a.draft.dashboard = 1
+    a.draft.window_percent = 90
+    render(a, now)
+    Mac.capture("SettingsPages")
 }

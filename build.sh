@@ -56,7 +56,7 @@ xcrun clang -fobjc-arc -Wall -Wextra -Werror tools/AppIcon.m -framework AppKit -
 iconutil -c icns build/Cloudy.iconset -o "$app/Contents/Resources/Cloudy.icns"
 if command -v rimage >/dev/null; then
     mkdir -p "$stage/icons"
-    rimage oxipng --quiet --effort 6 --quantization 80 --dithering 1 -x \
+    rimage oxipng --quiet --effort 6 --quantization 65 --dithering 1 -x \
         -d "$stage/icons" build/Cloudy.iconset/*.png
     python3 tools/package_resources.py "$app/Contents/Resources" "$stage/icons"
 else

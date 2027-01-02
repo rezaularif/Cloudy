@@ -13,10 +13,12 @@ static void startupCheck(NSRect rect) {
 // both the current setting and the action that opens System Settings.
 @interface StartupRow : CloudButton
 @property(nonatomic) SMAppServiceStatus loginStatus;
+@property(nonatomic) BOOL statusReady;
 @end
 @implementation StartupRow
 - (void)setLoginStatus:(SMAppServiceStatus)status {
-    _loginStatus=status;
+    if(_statusReady && _loginStatus==status)return;
+    _statusReady=YES;_loginStatus=status;
     BOOL on=status==SMAppServiceStatusEnabled;
     BOOL pending=status==SMAppServiceStatusRequiresApproval;
     self.title=on?@"Manage Login Items":pending?@"Review Login Items":@"Open at Login";
@@ -43,8 +45,16 @@ static void startupCheck(NSRect rect) {
 @end
 
 void cloudy_startup_row(int y,int action) { @autoreleasepool {
-    StartupRow *row=[[StartupRow alloc] initWithFrame:NSMakeRect(15,y,370,28)];
-    row.bordered=NO;
+    NSRect frame=NSMakeRect(15,y,370,28);
+    StartupRow *row=startupPool.lastObject;
+    if(row){
+        [startupPool removeLastObject];
+        if(!NSEqualRects(row.frame,frame))row.frame=frame;
+        row.hovered=NO;row.highlighted=NO;
+    }else{
+        row=[[StartupRow alloc] initWithFrame:frame];
+        row.bordered=NO;
+    }
     row.loginStatus=startupStatus();
     target(row,action);
 }}
@@ -185,10 +195,10 @@ void cloudy_startup(void) { @autoreleasepool {
     // The user may add via + or remove the item, so a drag ending isn't proof.
     // Only check while the floating guide is visible. No background polling.
     __weak NSPanel *shown=startupGuide;
-    NSTimer *monitor=[NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) {
-        if(!shown.visible || shown!=startupGuide){[timer invalidate];return;}
+    NSTimer *watchTimer=[NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *t) {
+        if(!shown.visible || shown!=startupGuide){[t invalidate];return;}
         SMAppServiceStatus status=startupStatus();
         if(((StartupCard *)shown.contentView).loginStatus!=status)showStartupStatus(status);
     }];
-    monitor.tolerance=0.2;
+    watchTimer.tolerance=0.2;
 }}

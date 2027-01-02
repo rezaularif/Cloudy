@@ -10,7 +10,7 @@ void cloudy_capture(const void *s,size_t n) { @autoreleasepool {
             int state=order[i],x=10+130*(i%3),y=9+57*(i/3);
             NSString *title=state?phaseName(state):@"Monitoring";
             cloudy_shape(x,y,120,28,8,7);
-            [root.strokes addObject:^(BOOL dark){
+            [root addStroke:^(BOOL dark){
                 (void)dark;
                 if(state)[menuImage(state) drawInRect:NSMakeRect(x+21,y+5,27,18) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
                 else drawIcon(@"cloud",NSMakeRect(x+28,y+5,18,18),0);

@@ -17,6 +17,7 @@ extern service Mac {
     fn visible() -> i32 = "cloudy_visible";
     fn event() -> i32 = "cloudy_event";
     fn show() = "cloudy_show";
+    fn viewport(height: i32) = "cloudy_viewport";
     fn begin(height: i32, page: i32) = "cloudy_begin";
     fn finish() = "cloudy_finish";
     fn caption(title: [u8], help: [u8], busy: i32) = "cloudy_caption";
@@ -42,8 +43,9 @@ extern service Mac {
     fn clear() = "cloudy_clear";
     fn schedule(seconds: i32) = "cloudy_schedule";
     fn detect(account: [u8], use_field: i32) = "cloudy_detect";
-    fn settings_tabs(active: i32, action: i32) = "cloudy_settings_tabs";
-    fn toggle(y: i32, active: i32, action: i32) = "cloudy_toggle";
+    fn projects(account: [u8], project: [u8], number: i32, use_field: i32) = "cloudy_projects";
+    fn pages_query(data: [u8]) = "cloudy_pages_query";
+    fn toggle(label: [u8], y: i32, active: i32, action: i32) = "cloudy_toggle";
     fn worker_queries(account: [u8], totals: [u8], trend: [u8]) = "cloudy_worker_queries";
     fn metric_button(title: [u8], help: [u8], x: i32, y: i32, w: i32, action: i32, selected: i32, gutter: i32) = "cloudy_metric_button";
     fn plot_metric(kind: i32) = "cloudy_plot_metric";
@@ -51,6 +53,7 @@ extern service Mac {
     fn send(data: [u8], use_field: i32) = "cloudy_send";
     fn cancel() = "cloudy_cancel";
     fn status() -> i32 = "cloudy_status";
+    fn site(host: [u8]) = "cloudy_site";
     fn link(url: [u8]) = "cloudy_link";
     fn gauge(y: i32, height: i32, used: f64, limit: f64, paid: i32) = "cloudy_gauge";
     fn spark(points: [f64], y: i32, tint: i32) = "cloudy_spark";
@@ -111,6 +114,16 @@ const CANCEL_EDIT: i32 = 115
 const TOGGLE_NOTE: i32 = 116
 const METRICS_READY: i32 = -7
 const METRIC: i32 = 120
+const PRODUCT: i32 = 130
+const SHOW_FIRST: i32 = 133
+const CHARTS: i32 = 135
+const PROJECT_LIST: i32 = 137
+const OPEN_SITE: i32 = 138
+const OPEN_DOMAIN: i32 = 139
+const PROJECT: i32 = 140
+const NEW_PROJECT: i32 = 146
+const WEB_SETTINGS: i32 = 147
+const PAGE_METRIC: i32 = 150
 const SELECT_ACCOUNT: i32 = 200
 
 fn read_mac(which: i32) -> str needs { Mac } {

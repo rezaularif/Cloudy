@@ -1,31 +1,15 @@
-// One accessible target per tab, including the icon and label.
-@interface SettingsTab : CloudButton
-@property(nonatomic) BOOL chosen,cloudflare;
-@end
-@implementation SettingsTab
-- (void)drawRect:(NSRect)dirty {
-    BOOL hot=self.enabled && (self.hovered || self.highlighted);
-    NSDictionary *label=@{NSFontAttributeName:typeface(13,self.chosen?1:0),
-                           NSForegroundColorAttributeName:ink(self.chosen||hot?0:1)};
-    if(self.cloudflare)drawIcon(@"cloudflare",NSMakeRect(3,10,24,11),0);
-    else drawIcon(@"sliders",NSMakeRect(2,7,17,17),self.chosen?10:1);
-    [self.title drawAtPoint:NSMakePoint(self.cloudflare?35:26,7) withAttributes:label];
-    if(self.chosen || hot)fill(NSMakeRect(0,35,NSWidth(self.bounds),2),1,ink(self.chosen?10:8));
-}
-@end
-
-void cloudy_settings_tabs(int active,int action) { @autoreleasepool {
-    for(int i=0;i<2;i++) {
-        SettingsTab *b=[[SettingsTab alloc] initWithFrame:NSMakeRect(i?(width<400?101:123):(width<400?14:22),width<400?43:67,i?(width==240?109:171):78,37)];
-        b.bordered=NO;b.cloudflare=i;b.chosen=i==active;b.title=i?(width==240?@"Accounts":@"Cloudflare accounts"):@"General";
-        [b setAccessibilityLabel:b.title];[b setAccessibilityValue:b.chosen?@"Selected":@"Unselected"];
-        target(b,action?action+i:0);
+void cloudy_toggle(const void *p,size_t n,int y,int active,int action) { @autoreleasepool {
+    NSRect frame=NSMakeRect(336,y,42,24);
+    NSSwitch *toggle=switchPool.lastObject;
+    if(toggle){
+        [switchPool removeLastObject];
+        if(!NSEqualRects(toggle.frame,frame))toggle.frame=frame;
+    }else{
+        toggle=[[NSSwitch alloc] initWithFrame:frame];
     }
-}}
-void cloudy_toggle(int y,int active,int action) { @autoreleasepool {
-    NSSwitch *toggle=[[NSSwitch alloc] initWithFrame:NSMakeRect(336,y,42,24)];
-    toggle.state=active?NSControlStateValueOn:NSControlStateValueOff;
-    [toggle setAccessibilityLabel:@"Build status"];
+    NSControlStateValue want=active?NSControlStateValueOn:NSControlStateValueOff;
+    if(toggle.state!=want)toggle.state=want;
+    [toggle setAccessibilityLabel:string(p,n)];
     target(toggle,action?action+!active:0);
 }}
 
@@ -42,6 +26,7 @@ void cloudy_toggle(int y,int active,int action) { @autoreleasepool {
     NSString *value=[NSString stringWithFormat:@"%ld%%",(long)self.percent];
     [value drawAtPoint:NSMakePoint(120,6.5) withAttributes:@{
         NSFontAttributeName:typeface(12,self.expanded?3:2),NSForegroundColorAttributeName:ink(self.expanded?17:1)}];
+    if(NSWidth(self.bounds)<300)return;
     NSDictionary *link=@{NSFontAttributeName:typeface(12,1),NSForegroundColorAttributeName:ink(2)};
     [self.title drawAtPoint:NSMakePoint(344-ceil([self.title sizeWithAttributes:link].width),7) withAttributes:link];
     CGFloat dy=self.expanded?2:-2;
@@ -56,8 +41,10 @@ void cloudy_toggle(int y,int active,int action) { @autoreleasepool {
 
 // All distances are in steps so the magnet feels the same at every scale.
 // A wider release threshold keeps small reversals from flickering at a tick.
+enum { LastSizeStop=9, FirstPercent=60, PercentStep=10 };
+static const CGFloat railInset=16, railStep=36;
 static CGFloat magneticPosition(CGFloat q, NSInteger *locked) {
-    q=MIN(4,MAX(0,q));
+    q=MIN(LastSizeStop,MAX(0,q));
     NSInteger nearest=lround(q);
     CGFloat distance=fabs(q-nearest);
     if(*locked>=0 && fabs(q-*locked)<=.205)return *locked;
@@ -77,16 +64,16 @@ static CGFloat magneticPosition(CGFloat q, NSInteger *locked) {
 - (BOOL)isFlipped {return YES;}
 - (BOOL)acceptsFirstResponder {return self.enabled;}
 - (void)drawRect:(NSRect)dirty {
-    CGFloat x=21+78.5*self.position;
-    fill(NSMakeRect(21,15,314,5),2.5,ink(20));
-    fill(NSMakeRect(21,15,x-21,5),2.5,ink(10));
-    for(int i=0;i<5;i++){
-        CGFloat tick=21+78.5*i;
+    CGFloat x=railInset+railStep*self.position;
+    fill(NSMakeRect(railInset,15,railStep*LastSizeStop,5),2.5,ink(20));
+    fill(NSMakeRect(railInset,15,x-railInset,5),2.5,ink(10));
+    for(int i=0;i<=LastSizeStop;i++){
+        CGFloat tick=railInset+railStep*i;
         BOOL selected=i==lround(self.position);
         NSColor *color=tick<=x?ink(10):[ink(1) colorWithAlphaComponent:.5];
         fill(NSMakeRect(tick-3.5,14,7,7),3.5,color);
-        NSString *label=[NSString stringWithFormat:@"%d%%",60+i*20];
-        NSDictionary *attrs=@{NSFontAttributeName:typeface(11.5,selected?3:2),
+        NSString *label=[NSString stringWithFormat:@"%d%%",FirstPercent+i*PercentStep];
+        NSDictionary *attrs=@{NSFontAttributeName:typeface(10,selected?3:2),
                               NSForegroundColorAttributeName:ink(selected?17:1)};
         [label drawAtPoint:NSMakePoint(tick-[label sizeWithAttributes:attrs].width/2,33) withAttributes:attrs];
     }
@@ -99,9 +86,9 @@ static CGFloat magneticPosition(CGFloat q, NSInteger *locked) {
     fill(NSMakeRect(x-3.5,14,7,7),3.5,ink(10));
 }
 - (void)choose:(NSInteger)stop {
-    if(!self.enabled || stop<0 || stop>4)return;
+    if(!self.enabled || stop<0 || stop>LastSizeStop)return;
     self.position=stop;
-    self.row.percent=60+stop*20;self.row.needsDisplay=YES;
+    self.row.percent=FirstPercent+stop*PercentStep;self.row.needsDisplay=YES;
     self.needsDisplay=YES;
     if(self.selected==stop)return;
     self.selected=stop;
@@ -117,8 +104,8 @@ static CGFloat magneticPosition(CGFloat q, NSInteger *locked) {
     // the app loop, so changing the scale cannot move the rail mid-drag.
     while(event) {
         CGFloat x=[self convertPoint:event.locationInWindow fromView:nil].x;
-        self.position=magneticPosition((x-21)/78.5,&_locked);
-        self.row.percent=60+20*lround(self.position);
+        self.position=magneticPosition((x-railInset)/railStep,&_locked);
+        self.row.percent=FirstPercent+PercentStep*lround(self.position);
         self.row.needsDisplay=YES;self.needsDisplay=YES;
         if(event.type==NSEventTypeLeftMouseUp)break;
         [self displayIfNeeded];[self.row displayIfNeeded];
@@ -132,14 +119,14 @@ static CGFloat magneticPosition(CGFloat q, NSInteger *locked) {
         case 123: case 125: [self choose:self.selected-1];break;
         case 124: case 126: [self choose:self.selected+1];break;
         case 115: [self choose:0];break;
-        case 119: [self choose:4];break;
+        case 119: [self choose:LastSizeStop];break;
         default: [super keyDown:event];
     }
 }
-- (id)accessibilityValue {return @(60+20*self.selected);}
+- (id)accessibilityValue {return @(FirstPercent+PercentStep*self.selected);}
 - (NSString *)accessibilityValueDescription {return [NSString stringWithFormat:@"%@%%",self.accessibilityValue];}
 - (BOOL)accessibilityPerformIncrement {
-    if(!self.enabled || self.selected==4)return NO;
+    if(!self.enabled || self.selected==LastSizeStop)return NO;
     [self choose:self.selected+1];return YES;
 }
 - (BOOL)accessibilityPerformDecrement {
@@ -149,18 +136,32 @@ static CGFloat magneticPosition(CGFloat q, NSInteger *locked) {
 @end
 
 void cloudy_resize_row(int percent,int expanded,int toggle,int select,int y) { @autoreleasepool {
-    ResizeRow *row=[[ResizeRow alloc] initWithFrame:NSMakeRect(15,y,370,28)];
-    row.bordered=NO;row.expanded=expanded;row.percent=percent;
+    NSRect frame=NSMakeRect(15,y,expanded && percent!=100?174:370,28);
+    ResizeRow *row=resizePool.lastObject;
+    if(row){
+        [resizePool removeLastObject];
+        if(!NSEqualRects(row.frame,frame))row.frame=frame;
+        row.hovered=NO;row.highlighted=NO;
+    }else{
+        row=[[ResizeRow alloc] initWithFrame:frame];
+        row.bordered=NO;
+    }
+    row.expanded=expanded;row.percent=percent;
     row.title=expanded?@"Done":@"Resize";
     [row setAccessibilityLabel:[NSString stringWithFormat:@"Window size, %d%%, %@",percent,row.title]];
     [row setAccessibilityExpanded:expanded];
+    row.needsDisplay=YES;
     target(row,toggle);
     if(!expanded)return;
+    if(percent!=100) {
+        cloudy_button("Reset to 100%",13,200,y,107,28,3,select?select+4:0);
+        cloudy_button("Done",4,314,y,70,28,3,toggle);
+    }
     WindowSlider *slider=[[WindowSlider alloc] initWithFrame:NSMakeRect(22,y+32,356,54)];
-    slider.row=row;slider.selected=(percent-60)/20;slider.position=slider.selected;
+    slider.row=row;slider.selected=(percent-FirstPercent)/PercentStep;slider.position=slider.selected;
     [slider setAccessibilityElement:YES];[slider setAccessibilityRole:NSAccessibilitySliderRole];
     [slider setAccessibilityLabel:@"Window size"];
-    [slider setAccessibilityMinValue:@60];[slider setAccessibilityMaxValue:@140];
+    [slider setAccessibilityMinValue:@60];[slider setAccessibilityMaxValue:@150];
     target(slider,select);
     [panel makeFirstResponder:slider];
     [slider scrollRectToVisible:slider.bounds];

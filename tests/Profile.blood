@@ -30,4 +30,69 @@ fn exercise(mut a: App) needs { Mac, std.sys.Host } {
     for _ in 0..100 { render(a, now) }
     let switch_end = std.time.wall_ns()
     std.sys.Stdio.eprintln("rows=$n, parse128_us=${(parsed-begin)/50000}, layout_us=${(end-parsed)/100000}, switching_us=${(switch_end-switch_start)/100000}")
+    a.busy = false
+    profile_pages(mut a, now)
+}
+
+priv fn profile_pages(mut a: App, now: i64) needs { Mac, std.sys.Host } {
+    a.profile = saved_profile(r#"{"account":"00000000000000000000000000000001","dashboard":1}"#)
+    a.profile.accounts[0].name = "Work"
+    a.profile.accounts.push(Connection { id: "00000000000000000000000000000002", name: "Personal" })
+    a.accounts = [AccountState {}, AccountState {}]
+    a.snapshot.included = 2
+    a.pages.catalog = PageReport { now, included: 2, views: a.snapshot.points.clone() }
+    for i in 0..1000 {
+        let info = PageInfo { name: "project-$i", hosts: ["project-$i.pages.dev", "site-$i.example.com"] }
+        a.pages.catalog.projects.push(PageProject { owner: i % 2, info,
+            web: PageTraffic { available: true, count: (i+1).to_f64(), other: 1.0 } })
+    }
+    a.page = .Pages
+    render(a, now)
+    let begin = std.time.wall_ns()
+    for _ in 0..100 { render(a, now) }
+    let dashboard = std.time.wall_ns()
+    a.page = .Overview
+    a.profile.dashboard = 2
+    for _ in 0..100 { render(a, now) }
+    let both = std.time.wall_ns()
+    a.page = .Projects
+    a.pages.filter = "site-9"
+    let matches: u64 = 0
+    for _ in 0..500 { matches += page_indices(a).len() }
+    let search = std.time.wall_ns()
+    for _ in 0..100 { render(a, now) }
+    let list = std.time.wall_ns()
+    a.page = .Connect
+    a.draft = a.profile.clone()
+    for i in 0..100 {
+        a.draft.dashboard = (i % 3).to_i32()
+        render(a, now)
+    }
+    let end = std.time.wall_ns()
+    // Keep layout and painting separate. The latter uses the same offscreen
+    // canvas as the shipping app, including its chart and background.
+    a.page = .Pages
+    a.profile.dashboard = 1
+    render(a, now)
+    Mac.profile_canvas(1)
+    let paint = std.time.wall_ns()
+    Mac.profile_canvas(40)
+    let painted = std.time.wall_ns()
+    a.page = .Overview
+    a.profile.dashboard = 2
+    render(a, now)
+    Mac.profile_canvas(1)
+    let second = std.time.wall_ns()
+    Mac.profile_canvas(40)
+    let done = std.time.wall_ns()
+    // Alternate products and measure the layout and canvas work together.
+    for i in 0..20 {
+        a.page = if i % 2 == 0 { .Pages } else { .Overview }
+        a.profile.dashboard = if a.page == .Pages { 1 } else { 2 }
+        render(a, now)
+        Mac.profile_canvas(1)
+    }
+    let switched = std.time.wall_ns()
+    std.sys.Stdio.eprintln("paint_pages_us=${(painted-paint)/40000}, paint_both_us=${(done-second)/40000}, product_switch_us=${(switched-done)/20000}")
+    std.sys.Stdio.eprintln("matches=$matches, pages_us=${(dashboard-begin)/100000}, both_us=${(both-dashboard)/100000}, filter_us=${(search-both)/500000}, projects_us=${(list-search)/100000}, settings_us=${(end-list)/100000}")
 }

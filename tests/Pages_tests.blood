@@ -1,0 +1,148 @@
+namespace cloudy
+
+priv fn example_projects() -> Vec<PageProject> {
+    [PageProject { owner: 0, info: PageInfo { name: "docs", hosts: ["docs.pages.dev", "docs.example.org"], functions: 0 } },
+     PageProject { owner: 0, info: PageInfo { name: "shop", hosts: ["shop.pages.dev"], functions: 1, script: "pages-worker--19-production" } }]
+}
+
+test "Pages queries bind exact hosts and production scripts, never mix Workers and Pages" {
+    let rows = example_projects()
+    let now = unix("2026-04-02T18:00:00Z")
+    let web = std.json.decode<Payload>(pages_query("account", rows, now, ONE_DAY, .Web, PageQueryOptions {}))?
+    assert web.query.contains("rumPageloadEventsAdaptiveGroups(")
+    assert web.query.contains("key: requestHost") && web.query.contains("count sum { visits }")
+    assert web.query.contains("requestHost_in:") && web.query.contains("docs.example.org")
+    assert !web.query.contains("pages-worker") && !web.query.contains("workersInvocationsAdaptive")
+    let fn_query = std.json.decode<Payload>(pages_query("account", rows, now, ONE_HOUR, .Functions, PageQueryOptions {}))?
+    assert fn_query.query.contains("pagesFunctionsInvocationsAdaptiveGroups(")
+    assert fn_query.query.contains("key: scriptName") && fn_query.query.contains("scriptName_in:")
+    assert fn_query.query.contains("pages-worker--19-production") && !fn_query.query.contains("docs")
+    assert fn_query.query.contains("2026-04-02T17:00:00Z") && fn_query.query.contains("2026-04-02T18:00:00Z")
+    assert pages_query("account", [rows[0].clone()], now, ONE_DAY, .Functions, PageQueryOptions {}).is_empty()
+    rows[0].info.hosts = ["bad\"} input"]
+    let detail = std.json.decode<Payload>(pages_query("account", [rows[0].clone()], now, ONE_WEEK, .Web, PageQueryOptions { detail: true }))?
+    assert detail.query.contains(r#"bad\"} input"#) && detail.query.contains("slot: datetimeHour")
+}
+
+test "Pages rolls up associated domains and distinguishes no Web Analytics from idle Functions" {
+    let rows = example_projects()
+    let now = unix("2026-04-02T18:00:00Z")
+    let body = r#"{"errors":null,"data":{"viewer":{"accounts":[{"traffic":[
+        {"dimensions":{"key":"docs.example.org"},"count":130,"sum":{"visits":107}},
+        {"dimensions":{"key":"docs.pages.dev"},"count":30,"sum":{"visits":12}}
+    ]}]}}}"#
+    let web = page_traffic(body, rows, now, ONE_DAY, .Web, false)?
+    assert web[0].available && web[0].count == 160.0 && web[0].other == 119.0
+    assert !web[1].available
+    let empty = r#"{"data":{"viewer":{"accounts":[{"traffic":[]}]}}}"#
+    let calls = page_traffic(empty, rows, now, ONE_DAY, .Functions, false)?
+    assert !calls[0].available && calls[1].available && calls[1].count == 0.0
+    let traffic = r#"{"data":{"viewer":{"accounts":[{"traffic":[
+        {"dimensions":{"key":"pages-worker--19-production"},"sum":{"requests":133,"errors":7}}
+    ]}]}}}"#
+    let metrics = page_traffic(traffic, rows, now, ONE_DAY, .Functions, false)?
+    assert metrics[1].count == 133.0 && metrics[1].other == 7.0
+}
+
+test "Pages project charts preserve UTC slots, partial buckets and zeros" {
+    let rows: Vec<PageProject> = [example_projects()[1].clone()]
+    let now = unix("2026-04-02T18:00:10Z")
+    let body = r#"{"data":{"viewer":{"accounts":[{"traffic":[
+        {"dimensions":{"slot":"2026-04-02T18:00:00Z"},"sum":{"requests":1,"errors":1}},
+        {"dimensions":{"slot":"2026-04-02T17:30:00Z"},"sum":{"requests":8,"errors":2}}
+    ]}]}}}"#
+    let items = page_traffic(body, rows, now, HALF_HOUR, .Functions, true)?
+    let p = items[0]
+    assert p.count == 9.0 && p.other == 3.0
+    assert p.points.len() == 31 && p.points[0] == 8.0 && p.points[1] == 0.0
+    assert p.secondary[0] == 2.0 && p.secondary[30] == 1.0
+    assert (page_traffic(body, rows, now - 60, HALF_HOUR, .Functions, true) ?? []).is_empty()
+}
+
+test "Pages never reports malformed, unauthorized or ambiguous analytics as zero" {
+    let rows = example_projects()
+    let now = unix("2026-04-02T18:00:00Z")
+    let bad: Vec<str> = [
+        r#"{"errors":[{"message":"denied"}],"data":{"viewer":{"accounts":[{"traffic":[]}]}}}"#
+        r#"{"data":{"viewer":{"accounts":[]}}}"#
+        r#"{"data":{"viewer":{"accounts":[{"traffic":[{"dimensions":{"key":"docs.pages.dev"},"count":-1,"sum":{"visits":1}}]}]}}}"#
+        r#"{"data":{"viewer":{"accounts":[{"traffic":[{"dimensions":{"key":"other.pages.dev"},"count":12,"sum":{"visits":9}}]}]}}}"#
+        r#"{"data":{"viewer":{"accounts":[{"traffic":[{"dimensions":{"key":"docs.pages.dev"},"count":2,"sum":{"visits":1}},{"dimensions":{"key":"docs.pages.dev"},"count":2,"sum":{"visits":1}}]}]}}}"#
+    ]
+    for body in bad { assert (page_traffic(body, rows, now, ONE_DAY, .Web, false) ?? []).is_empty() }
+}
+
+test "Pages search keeps account identity for matching names and domains" {
+    let a = App { page: .Pages }
+    a.profile.accounts = [Connection { id: "a", name: "Work" }, Connection { id: "b", name: "Personal" }]
+    let rows = example_projects()
+    rows.push(PageProject { owner: 1, info: PageInfo { name: "docs", hosts: ["docs-abc.pages.dev"] } })
+    a.pages.catalog.projects = rows
+    a.pages.filter = " DOCS "
+    assert page_indices(a).len() == 2
+    a.pages.filter = "Personal"
+    assert page_indices(a).len() == 1 && page_indices(a)[0] == 2
+    a.pages.filter = "example.org"
+    assert page_indices(a).len() == 1 && page_indices(a)[0] == 0
+    assert page_status(PageDeployment { status: "success", stage: "build" }) == "Passed"
+    assert page_status(PageDeployment { status: "success", stage: "deploy" }) == "Deployed"
+    assert page_status(PageDeployment { status: "failure" }) == "Failed"
+    assert page_status(PageDeployment {}) == "No deploy"
+}
+
+test "Dashboard selection, chart preferences and menu values survive relaunch" {
+    let a = App {}
+    a.draft = saved_profile(r#"{"account":"0123456789abcdef0123456789abcdef"}"#)
+    assert a.draft.dashboard == 0 && a.draft.charts && !a.draft.pages_first
+    assert home_page(a.draft) == .Overview && dashboard_display(a.draft) == 1
+    a.draft.dashboard = 1
+    assert home_page(a.draft) == .Pages && dashboard_display(a.draft) == 4
+    let menu = menu_options(a)
+    assert menu.len() == 3 && menu[0] == 0 && menu[1] == 4 && menu[2] == 5
+    a.draft.dashboard = 2
+    a.draft.pages_first = true
+    a.draft.charts = false
+    a.draft.display = 5
+    a.draft.window_percent = 150
+    let saved = saved_profile(std.json.encode(a.draft))
+    assert valid_profile(saved) && saved.dashboard == 2 && saved.pages_first && !saved.charts
+    assert dashboard_display(saved) == 5 && saved.window_percent == 150
+    saved.dashboard = 0
+    assert dashboard_display(saved) == 1
+    saved.dashboard = 7
+    saved.display = 99
+    let repaired = saved_profile(std.json.encode(saved))
+    assert valid_profile(repaired) && repaired.dashboard == 0 && repaired.display == 1
+}
+
+test "Pages trends preserve quiet hours and reject repeated or misaligned buckets" {
+    let now = unix("2026-04-02T18:00:10Z")
+    let body = r#"{"data":{"viewer":{"accounts":[{"trend":[
+        {"dimensions":{"slot":"2026-04-02T18:00:00Z"},"count":1},
+        {"dimensions":{"slot":"2026-04-02T16:00:00Z"},"count":3}
+    ]}]}}}"#
+    let points = page_trend(body, now, ONE_WEEK)?
+    assert points.len() == 169 && points[166] == 3.0 && points[167] == 0.0 && points[168] == 1.0
+    let malformed = r#"{"data":{"viewer":{"accounts":[{"trend":[
+        {"dimensions":{"slot":"2026-04-02T18:00:00Z"},"count":1},
+        {"dimensions":{"slot":"2026-04-02T18:00:00Z"},"count":1}
+    ]}]}}}"#
+    assert (page_trend(malformed, now, ONE_WEEK) ?? []).is_empty()
+    assert (page_trend(body, now, ONE_HOUR) ?? []).is_empty()
+    let unaligned = r#"{"data":{"viewer":{"accounts":[{"trend":[{"dimensions":{"slot":"2026-04-02T17:01:00Z"},"count":1}]}]}}}"#
+    assert (page_trend(unaligned, now, ONE_WEEK) ?? []).is_empty()
+}
+
+test "Pages rates use the correct period and leave gaps with no denominator" {
+    let p = PageProject { owner: 0, info: PageInfo { name: "store" },
+        web: PageTraffic { available: true, count: 30.0, other: 10.0, previous: 12.0, previous_other: 6.0,
+            points: [13.0, 0.0, 17.0], secondary: [5.0, 0.0, 5.0] },
+        calls: PageTraffic { available: true, count: 10.0, other: 1.0, previous: 20.0, previous_other: 0.0,
+            points: [4.0, 0.0, 6.0], secondary: [1.0, 0.0, 0.0] } }
+    assert page_measure(p, 4, false) == 3.0 && page_measure(p, 4, true) == 2.0
+    assert page_measure(p, 5, false) == 10.0 && page_measure(p, 5, true) == 0.0
+    let views = project_series(p, 4)
+    let rates = project_series(p, 5)
+    assert views[0] == 2.6 && views[1] == -1.0 && views[2] == 3.4
+    assert rates[0] == 25.0 && rates[1] == -1.0 && rates[2] == 0.0
+}

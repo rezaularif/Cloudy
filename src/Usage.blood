@@ -10,6 +10,9 @@ struct Connection {
 
 @derive(std.Json)
 struct Profile {
+    dashboard: i32 = 0
+    pages_first: bool = false
+    charts: bool = true
     accounts: Vec<Connection> = []
     account: str = ""
     refresh: i32 = 1
@@ -22,7 +25,9 @@ struct Profile {
 // A damaged display preference should never disconnect a saved account.
 fn saved_profile(data: str) -> Profile {
     let p = std.json.decode<Profile>(data) ?? Profile {}
-    if p.window_percent < 60 || p.window_percent > 140 || p.window_percent % 20 != 0 { p.window_percent = 100 }
+    if p.window_percent < 60 || p.window_percent > 150 || p.window_percent % 10 != 0 { p.window_percent = 100 }
+    if p.dashboard < 0 || p.dashboard > 2 { p.dashboard = 0 }
+    if p.display < 0 || p.display > 5 { p.display = 1 }
     if p.accounts.is_empty() && valid_account(p.account) {
         // Keep the original Keychain item in place. A launch must never need
         // permission to move a secret, even after adding another connection.
@@ -34,8 +39,9 @@ fn saved_profile(data: str) -> Profile {
 
 fn valid_account(id: str) -> bool {
     if id.len() != 32 { return false }
-    for i in 0..id.len() {
-        if !std.text.is_ascii_hexdigit(id.byte(i)) { return false }
+    let bytes: [u8] = id
+    for i in 0..32 {
+        if !std.text.is_ascii_hexdigit(bytes[i]) { return false }
     }
     true
 }
@@ -49,7 +55,7 @@ fn valid_profile(p: Profile) -> bool {
         seen.insert(c.id.clone(), true)
     }
     valid_account(p.account) &&
-        p.refresh >= 0 && p.refresh <= 3 && p.display >= 0 && p.display <= 3 && p.appearance >= 0 && p.appearance <= 2
+        p.refresh >= 0 && p.refresh <= 3 && p.display >= 0 && p.display <= 5 && p.dashboard >= 0 && p.dashboard <= 2 && p.appearance >= 0 && p.appearance <= 2
 }
 
 @derive(Copy)
@@ -189,10 +195,15 @@ fn compact(x: f64) -> str {
 
 fn grouped(x: f64) -> str {
     let s = fixed(x, 0)
-    let out = ""
-    for i in 0..s.len() {
-        if i > 0 && (s.len() - i) % 3 == 0 { out.push(",") }
-        out.push(s[i..i+1])
+    let len = s.len()
+    if len <= 3 { return s }
+    let first = len % 3
+    let pos = if first == 0 { 3 } else { first }
+    let out = s[0..pos].clone()
+    while pos < len {
+        out.push(",")
+        out.push(s[pos..pos + 3])
+        pos += 3
     }
     out
 }

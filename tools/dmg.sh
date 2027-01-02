@@ -1,5 +1,6 @@
 #!/bin/sh
-# Bundle only the signed app and an Applications shortcut. ULMO uses LZMA.
+# Keep the entire HFS+ volume in one 4 MiB ULMO chunk. Automatic sizing can
+# split Cloudy and its updater across two independent LZMA dictionaries.
 set -eu
 cd "$(dirname "$0")/.."
 app=build/Cloudy.app
@@ -16,8 +17,8 @@ mkdir -p "$root" "$mount"
 ditto --noextattr --noqtn "$app" "$root/Cloudy.app"
 ln -s /Applications "$root/Applications"
 image="$temp/Cloudy.dmg"
-hdiutil create -quiet -fs HFS+ -layout NONE -volname Cloudy -nospotlight \
-    -srcfolder "$root" -format ULMO -imagekey lzma-level=9 "$image"
+hdiutil create -quiet -size 4m -fs HFS+ -layout NONE -volname Cloudy -nospotlight \
+    -srcfolder "$root" -format ULMO -imagekey lzma-level=9 -imagekey udif-chunk-size=8192 "$image"
 if [ -n "${CLOUDY_SIGN_IDENTITY:-}" ] && [ "$CLOUDY_SIGN_IDENTITY" != "-" ]; then
     codesign --sign "$CLOUDY_SIGN_IDENTITY" --timestamp --identifier app.cloudy.workers.dmg "$image"
     codesign --verify --strict "$image"

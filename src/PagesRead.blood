@@ -1,0 +1,273 @@
+namespace cloudy
+
+const PROJECT_STEP: u64 = 6
+
+fn reading_pages(a: App) -> bool { !a.pages.reads.is_empty() }
+
+fn clear_pages_read(mut p: PagesState) {
+    p.reads.clear()
+    p.pending = PageReport {}
+    p.finished = 0
+    p.queued = 0
+}
+
+priv fn request_projects(a: App, i: u64) needs { Mac } {
+    let c = a.profile.accounts[i]
+    route_account(c, i)
+    let name = if a.pages.single { a.pages.catalog.projects[a.pages.selected].info.name.clone() } else { "" }
+    Mac.projects(c.id, name, a.pages.reads[i].number, access_mode(a, i))
+}
+
+fn fetch_pages(mut a: App, range: i32, now: i64, manual: bool) needs { Mac } {
+    if a.busy { cancel_read(mut a) }
+    a.recheck = manual
+    a.busy = true
+    a.pages.single = a.page == .Project
+    if !a.pages.single { a.dashboard_range = range }
+    a.pages.pending = PageReport { now, range }
+    a.pages.error = ""
+    a.pages.denied = false
+    for _ in 0..a.accounts.len() { a.pages.reads.push(PagesRead {}) }
+    if a.pages.single {
+        request_projects(a, a.pages.catalog.projects[a.pages.selected].owner)
+    } else if combined(a) {
+        a.pages.queued = std.num.min<u64>(4, a.accounts.len())
+        for i in 0..a.pages.queued { request_projects(a, i) }
+    } else { request_projects(a, scoped_index(a)) }
+}
+
+priv fn next_dataset(mut a: App, i: u64) -> bool needs { Mac } {
+    // Keep Web Analytics and Functions independent. Either dataset can be
+    // unavailable on accounts that still have valid project metadata.
+    while a.pages.reads[i].step != .Functions {
+        let web = a.pages.reads[i].step == .Catalog
+        a.pages.reads[i].step = if web { .Web } else { .Functions }
+        a.pages.reads[i].basic = !a.pages.single && !a.profile.charts
+        let query = pages_query(a.profile.accounts[i].id, a.pages.reads[i].rows,
+            a.pages.pending.now, a.pages.pending.range, a.pages.reads[i].step, PageQueryOptions { detail: a.pages.single, basic: a.pages.reads[i].basic })
+        if !query.is_empty() { Mac.pages_query(query); return true }
+    }
+    false
+}
+
+priv fn finish_pages(mut a: App, i: u64, error: str) needs { Mac } {
+    if !a.pages.single {
+        a.accounts[i].pages_checked = true
+        a.accounts[i].pages_issue = !error.is_empty()
+        a.accounts[i].projects = if error.is_empty() { a.pages.reads[i].rows.len() } else { 0 }
+    }
+    if error.is_empty() {
+        a.pages.pending.included += 1
+        // Each route is complete. Transfer its projects and chart storage once.
+        let rows = std.mem.replace(mut a.pages.reads[i].rows, [])
+        if a.pages.pending.projects.is_empty() { a.pages.pending.projects = move rows }
+        else { for row in move rows { a.pages.pending.projects.push(move row) } }
+    } else { a.pages.pending.warning = error.clone() }
+    a.pages.reads[i] = PagesRead {}
+    if combined(a) && !a.pages.single {
+        a.pages.finished += 1
+        if a.pages.queued < a.accounts.len() {
+            let next = a.pages.queued
+            a.pages.queued += 1
+            request_projects(a, next)
+        }
+        if a.pages.finished < a.accounts.len() { return }
+    }
+    let report = std.mem.replace(mut a.pages.pending, PageReport {})
+    // Release the final route's credential, including empty project lists.
+    cancel_read(mut a)
+    if report.included == 0 {
+        a.pages.error = report.warning.clone()
+        a.pages.denied = report.denied
+    } else if a.pages.single {
+        a.pages.detail = report
+        let project = a.pages.detail.projects[0]
+        if page_measure(project, a.pages.metric, false) < 0.0 {
+            a.pages.metric = if project.web.available { 0 } else { 2 }
+        }
+    } else {
+        report.projects.sort_by { x, y =>
+            if x.web.count > y.web.count { .Less } else if x.web.count < y.web.count { .Greater }
+            else if x.calls.count > y.calls.count { .Less } else if x.calls.count < y.calls.count { .Greater }
+            else if x.info.name != y.info.name { x.info.name.cmp(y.info.name) }
+            else { x.owner.cmp(y.owner) }
+        }
+        a.pages.catalog = report
+        if a.pages.offset > 0 && a.pages.offset >= page_indices(a).len() { a.pages.offset = 0 }
+    }
+}
+
+fn receive_pages(mut a: App) needs { Mac } {
+    let i = Mac.response_slot().to_u64()
+    if i >= a.pages.reads.len() { return }
+    route_account(a.profile.accounts[i], i)
+    let status = Mac.status()
+    let body = read_mac(2)
+    if status == -1 {
+        a.accounts[i].locked = true
+        finish_pages(mut a, i, "Refresh to allow Keychain access.")
+        return
+    }
+    if a.pages.reads[i].step == .Catalog {
+        if status != 200 {
+            let denied = status == 401 || status == 403
+            if denied { a.pages.pending.denied = true }
+            let error = if denied { "Cloudflare Pages → Read is required." }
+                else if status == 404 { "Project unavailable. Refresh the Pages list." } else { http_error(status) }
+            finish_pages(mut a, i, error)
+            return
+        }
+        let catalog = std.json.decode<PageCatalog>(body) catch {
+            std.json.Bad { .. } => {
+                finish_pages(mut a, i, "Cloudflare returned incomplete project data.")
+                return
+            }
+        }
+        if a.pages.single && (catalog.projects.len() != 1 ||
+            catalog.projects[0].name != a.pages.catalog.projects[a.pages.selected].info.name) {
+            finish_pages(mut a, i, "Couldn’t verify this project.")
+            return
+        }
+        a.accounts[i].locked = false
+        let more = catalog.more
+        for info in move catalog.projects {
+            a.pages.reads[i].rows.push(PageProject { owner: i, info })
+        }
+        if more && !a.pages.single {
+            if a.pages.reads[i].number < 100 {
+                a.pages.reads[i].number += 1
+                request_projects(a, i)
+                return
+            }
+            a.pages.pending.warning = "Showing the first 1,000 projects per account."
+        }
+    } else {
+        let web = a.pages.reads[i].step == .Web
+        let data: Vec<PageTraffic> = []
+        if status == 200 {
+            data = page_traffic(body, a.pages.reads[i].rows, a.pages.pending.now, a.pages.pending.range, a.pages.reads[i].step, a.pages.single) ?? []
+        }
+        // Some plans have a shorter history than the comparison window.
+        // Retry with just the selected period, never with a broader scope.
+        if data.is_empty() && !a.pages.reads[i].basic && (a.pages.single || web) && (status == 400 || status == 200) {
+            a.pages.reads[i].basic = true
+            Mac.pages_query(pages_query(a.profile.accounts[i].id, a.pages.reads[i].rows,
+                a.pages.pending.now, a.pages.pending.range, a.pages.reads[i].step, PageQueryOptions { detail: a.pages.single, basic: true }))
+            return
+        }
+        if data.is_empty() {
+            a.pages.pending.warning = if status == 429 { "Rate limit reached. Try again later." }
+                else if web { "Web Analytics unavailable for some projects." }
+                else { "Functions data unavailable for some projects." }
+        } else {
+            if web && !a.pages.single && a.profile.charts {
+                let points = page_trend(body, a.pages.pending.now, a.pages.pending.range) ?? []
+                if points.is_empty() { a.pages.pending.warning = "Page views chart unavailable." }
+                else {
+                    if a.pages.pending.views.is_empty() { a.pages.pending.views = Vec.filled<f64>(points.len(), 0.0) }
+                    for j in 0..points.len() { a.pages.pending.views[j] += points[j] }
+                }
+            }
+            let j: u64 = 0
+            for traffic in move data {
+                if web { a.pages.reads[i].rows[j].web = move traffic }
+                else { a.pages.reads[i].rows[j].calls = move traffic }
+                j += 1
+            }
+        }
+    }
+    if status != 429 && next_dataset(mut a, i) { return }
+    finish_pages(mut a, i, "")
+}
+
+fn dashboard_missing(a: App) -> bool {
+    if !a.snapshot.worker.is_empty() { return false }
+    (a.profile.dashboard != 1 && (a.snapshot.now == 0 || a.snapshot.range != a.dashboard_range)) ||
+        (a.profile.dashboard != 0 && (a.pages.catalog.now == 0 || a.pages.catalog.range != a.dashboard_range))
+}
+
+fn show_dashboard(mut a: App, now: i64) needs { Mac } {
+    cancel_read(mut a)
+    if !a.snapshot.worker.is_empty() { a.snapshot = std.mem.replace(mut a.cache, Snapshot {}) }
+    a.page = home_page(a.profile)
+    let catalog = a.pages.catalog
+    let pages_needed = catalog.now == 0 || catalog.range != a.dashboard_range || now - catalog.now >= 60 ||
+        a.pages.denied || !a.pages.error.is_empty() || catalog.denied || !catalog.warning.is_empty() ||
+        (a.profile.charts && !catalog.projects.is_empty() && catalog.views.is_empty())
+    a.error = ""
+    a.pages.error = ""
+    a.pages.denied = false
+    a.pages.offset = 0
+    a.pages.filter = ""
+    a.pages.detail = PageReport {}
+    let range = a.dashboard_range
+    if a.profile.dashboard != 1 && (a.snapshot.range != range || a.snapshot.now == 0 || now - a.snapshot.now >= 60) {
+        fetch(mut a, range, "", now)
+    } else if a.profile.dashboard != 0 && pages_needed {
+        fetch_pages(mut a, range, now, false)
+    }
+}
+
+fn current_project(a: App) -> view PageProject from { a } {
+    if !a.pages.detail.projects.is_empty() { a.pages.detail.projects[0] } else { a.pages.catalog.projects[a.pages.selected] }
+}
+
+fn handle_pages(mut a: App, code: i32, now: i64) needs { Mac } {
+    let range = if a.page == .Project { a.pages.detail.range } else { a.dashboard_range }
+    if code == BACK {
+        if a.page == .Pages { return }
+        let from_project = a.page == .Project
+        if a.busy { cancel_read(mut a) }
+        a.page = if from_project && a.pages.from_list { .Projects } else { home_page(a.profile) }
+        if from_project {
+            a.pages.error = ""
+            a.pages.denied = false
+            a.pages.detail = PageReport {}
+        }
+        if a.pages.catalog.now == 0 || a.pages.catalog.range != range || (a.profile.refresh != 3 && now - a.pages.catalog.now >= 60) ||
+            (both_products(a) && a.snapshot.range != range) {
+            if both_products(a) { fetch(mut a, range, "", now) }
+            else { fetch_pages(mut a, range, now, false) }
+        }
+    } else if code == PROJECT_LIST && !a.busy {
+        a.page = .Projects
+        a.pages.offset = 0
+        a.pages.filter = ""
+    } else if code == REFRESH || code == OPENED || code == TICK {
+        if a.busy { return }
+        if code != REFRESH && (a.profile.refresh == 3 || now - pages_report(a).now < (if code == OPENED { 60 } else { 45 })) { return }
+        if both_products(a) && a.page == .Projects {
+            a.recheck = code == REFRESH
+            fetch(mut a, range, "", now)
+        } else { fetch_pages(mut a, range, now, code == REFRESH) }
+    } else if code >= RANGE && code <= RANGE + ONE_WEEK {
+        let pick = code - RANGE
+        if reading_pages(a) && pick == a.pages.pending.range { return }
+        if pick == range && a.pages.error.is_empty() && !a.busy { return }
+        if a.busy { cancel_read(mut a) }
+        a.pages.offset = 0
+        if both_products(a) && a.page == .Projects { fetch(mut a, pick, "", now) }
+        else { fetch_pages(mut a, pick, now, false) }
+    } else if code >= PAGE_METRIC && code < PAGE_METRIC + 6 && a.page == .Project {
+        a.pages.metric = code - PAGE_METRIC
+    } else if a.page != .Project && !a.busy {
+        let list = a.page == .Projects
+        if code == NEXT && list && a.pages.offset + PROJECT_STEP < page_indices(a).len() { a.pages.offset += PROJECT_STEP }
+        if code == PREVIOUS && list && a.pages.offset >= PROJECT_STEP { a.pages.offset -= PROJECT_STEP }
+        if code >= PROJECT && code < PROJECT + PROJECT_STEP.to_i32() {
+            let index = (code - PROJECT).to_u64()
+            if list {
+                let rows = page_indices(a)
+                if a.pages.offset + index >= rows.len() { return }
+                index = rows[a.pages.offset + index]
+            }
+            if index >= a.pages.catalog.projects.len() { return }
+            a.pages.selected = index
+            a.pages.from_list = list
+            a.pages.metric = 0
+            a.pages.detail = PageReport { range }
+            a.page = .Project
+            fetch_pages(mut a, range, now, false)
+        }
+    }
+}

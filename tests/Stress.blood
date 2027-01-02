@@ -37,12 +37,23 @@ fn exercise(mut a: App) needs { Mac, std.sys.Host } {
     expect(!a.busy && a.page == .Overview, "select current scope")
     expect(a.snapshot.included == 34 && a.snapshot.workers.len() == 684, "34 accounts / 684 Workers")
     expect(a.accounts[2].level == 1 && a.accounts[0].level == 0, "per-account fallback")
+    if Mac.live() == 3 {
+        check_tabs(mut a, now)
+        a = App { page: .Overview, profile: saved_profile(r#"{"account":"00000000000000000000000000000001","refresh":3}"#) }
+        reset_accounts(mut a)
+        a.snapshot = sample(ONE_DAY, "", now, false)
+        Mac.fixture(17)
+        check_tabs(mut a, now)
+        Mac.fixture(26)
+        Mac.fixture(5)
+        return
+    }
     if Mac.live() == 2 {
         a.page = .Details
         a.snapshot = sample(ONE_WEEK, "api-gateway", now, false)
         for cycle in 0..3 {
-            for step in 0..5 {
-                let scale = 60 + step.to_i32() * 20
+            for step in 0..10 {
+                let scale = 60 + step.to_i32() * 10
                 a.profile.window_percent = scale
                 render(a, now)
                 Mac.fixture(24)
@@ -61,7 +72,7 @@ fn exercise(mut a: App) needs { Mac, std.sys.Host } {
                     Mac.fixture(25)
                 }
                 Mac.fixture(6)
-                if cycle < 2 || step < 4 { Mac.fixture(26) }
+                if cycle < 2 || step < 9 { Mac.fixture(26) }
             }
         }
         Mac.fixture(12)
@@ -71,12 +82,12 @@ fn exercise(mut a: App) needs { Mac, std.sys.Host } {
         return
     }
     if Mac.live() == 1 {
-        for step in 0..5 {
-            let percent = 60 + step.to_i32() * 20
+        for step in 0..10 {
+            let percent = 60 + step.to_i32() * 10
             a.profile.window_percent = percent
             render(a, now)
             Mac.measure_window(percent * 4)
-            if percent == 140 { Mac.fixture(12) }
+            if percent == 150 { Mac.fixture(12) }
             handle(mut a, LIST, now)
             render(a, now)
             Mac.measure_window(percent * 4)
@@ -96,6 +107,7 @@ fn exercise(mut a: App) needs { Mac, std.sys.Host } {
         Mac.fixture(5)
         return
     }
+    check_pages(mut a, now)
     let baseline = a.snapshot.stats.requests
     handle(mut a, PICKER, now)
     a.profile.refresh = 1
@@ -158,8 +170,10 @@ fn exercise(mut a: App) needs { Mac, std.sys.Host } {
     std.sys.Stdio.eprintln("100 passes each, mean us: dashboard=${(dash-begin)/100000} list=${(list-dash)/100000} search=${(search-list)/100000} picker=${(picker-search)/100000}")
     handle(mut a, BACK, now)
     Mac.fixture(6)
-    for idx in 0..5 {
-        let scale = 60 + idx.to_i32() * 20
+    let note_count = release_lines(read_mac(6)).len()
+    expect(note_count > 0 && note_count <= 10, "current release notes fit the panel")
+    for idx in 0..10 {
+        let scale = 60 + idx.to_i32() * 10
         a.profile.window_percent = scale
         picture(a, now, "Multi-$scale")
         a.update = 1
@@ -171,7 +185,7 @@ fn exercise(mut a: App) needs { Mac, std.sys.Host } {
         a.update = 0
         Mac.fixture(1)
         a.changelog = release_lines(read_mac(6))
-        expect(a.changelog.len() == 4, "four release notes")
+        expect(a.changelog.len() == note_count, "read current release notes")
         picture(a, now, "MultiWhatsNew-$scale")
         handle(mut a, DISMISS_NOTE, now)
         expect(a.changelog.is_empty() && a.page == .Overview, "dismiss notes without changing scope")
@@ -181,7 +195,7 @@ fn exercise(mut a: App) needs { Mac, std.sys.Host } {
         picture(a, now, "Accounts-$scale")
         Mac.fixture(1)
         handle(mut a, TOGGLE_NOTE, now)
-        expect(a.changelog.len() == 4 && a.account_tab, "reopen release notes from account settings")
+        expect(a.changelog.len() == note_count && a.account_tab, "reopen release notes from account settings")
         picture(a, now, "AccountsNotes-$scale")
         Mac.fixture(22)
         handle(mut a, TOGGLE_NOTE, now)
@@ -236,8 +250,8 @@ fn exercise(mut a: App) needs { Mac, std.sys.Host } {
     expect(a.page == .All && a.scope == 2 && a.snapshot.workers.len() == 24, "filtered Worker directory")
     handle(mut a, BACK, now)
     picture(a, now, "MultiScoped")
-    for idx in 0..5 {
-        let scale = 60 + idx.to_i32() * 20
+    for idx in 0..10 {
+        let scale = 60 + idx.to_i32() * 10
         a.profile.window_percent = scale
         picture(a, now, "Personal-$scale")
     }
@@ -386,4 +400,141 @@ fn exercise(mut a: App) needs { Mac, std.sys.Host } {
     expect(a.profile.accounts.is_empty() && read_mac(0).is_empty(), "last disconnect clears preferences")
     Mac.fixture(5)
     std.sys.Stdio.eprintln("Multi-account stress passed.")
+}
+
+priv fn check_pages(mut a: App, now: i64) needs { Mac, std.sys.Stdio } {
+    let baseline = a.snapshot.stats.requests
+    handle(mut a, PRODUCT + 1, now)
+    expect(a.page == .Pages && reading_pages(a) && saved_profile(read_mac(0)).dashboard == 1, "Pages mode persists")
+    handle(mut a, RANGE + ONE_HOUR, now)
+    handle(mut a, RANGE + ONE_DAY, now)
+    drain(mut a, now)
+    let totals = page_totals(a.pages.catalog)
+    expect(a.pages.catalog.included == 34 && a.pages.catalog.projects.len() == 35, "paginated Pages catalog")
+    expect(directory_summary(a) == "35 projects" && directory_rows(a, true)[0].meta == "2 projects", "project counts in account filter")
+    expect(totals.web.count == 680.0 && totals.web.other == 238.0, "all account Web Analytics")
+    expect(totals.calls.count == 442.0 && totals.calls.other == 34.0, "Pages Functions")
+    expect(a.pages.catalog.views.len() == 97 && a.snapshot.stats.requests == baseline, "chart does not alter Worker usage")
+    handle(mut a, PROJECT_LIST, now)
+    handle(mut a, NEXT, now)
+    expect(a.page == .Projects && a.pages.offset == 6, "page through projects")
+    a.pages.filter = "personal"
+    a.pages.offset = 0
+    expect(page_indices(a).len() == 1, "search projects by account")
+    handle(mut a, PROJECT, now)
+    drain(mut a, now)
+    expect(a.page == .Project && a.pages.detail.projects.len() == 1, "open project")
+    expect(current_project(a).owner == 1 && current_project(a).web.previous == 10.0, "detail account and comparison")
+    handle(mut a, PAGE_METRIC + 5, now)
+    expect(a.pages.metric == 5 && project_series(current_project(a), 5).len() == 97, "chart Function error rate")
+    handle(mut a, BACK, now)
+    expect(a.page == .Projects && page_indices(a).len() == 1, "restore project search")
+    handle(mut a, BACK, now)
+    handle(mut a, PROJECT, now)
+    drain(mut a, now)
+    expect(a.page == .Project && current_project(a).owner == 0 && current_project(a).calls.count == 13.0, "comparison fallback")
+    handle(mut a, BACK, now)
+    expect(a.page == .Pages, "back to Pages dashboard")
+    handle(mut a, PRODUCT + 2, now)
+    expect(!a.busy && a.pages.catalog.included == 34, "fresh tabs reuse the Pages report")
+    handle(mut a, PRODUCT, now)
+    a.pages.catalog.now = now - 61
+    Mac.fixture(16)
+    handle(mut a, PRODUCT + 2, now)
+    expect(reading_pages(a), "stale Pages report refreshes without reloading fresh Workers")
+    drain(mut a, now)
+    expect(both_products(a) && a.page == .Overview && a.snapshot.stats.requests == baseline, "switch to Both")
+    expect(a.pages.catalog.included == 33 && a.pages.catalog.denied, "missing access limited to one account")
+    expect(a.accounts[18].pages_issue && directory_rows(a, false)[0].index == 18, "identify account with missing Pages access")
+    handle(mut a, PICKER, now)
+    handle(mut a, SELECT_ACCOUNT + 18, now)
+    drain(mut a, now)
+    expect(a.scope == 19 && a.pages.denied && a.pages.catalog.projects.is_empty(), "no cross-account stale rows")
+    Mac.fixture(15)
+    handle(mut a, REFRESH, now)
+    drain(mut a, now)
+    expect(a.pages.catalog.projects.len() == 1 && a.pages.catalog.projects[0].owner == 18, "Pages access recovery")
+    Mac.fixture(27)
+    handle(mut a, REFRESH, now)
+    drain(mut a, now)
+    let partial = page_totals(a.pages.catalog)
+    expect(!partial.web.available && partial.calls.count == 13.0 && a.pages.catalog.warning.contains("Web Analytics"), "Functions survive missing Web Analytics access")
+    Mac.fixture(28)
+    handle(mut a, REFRESH, now)
+    drain(mut a, now)
+    let web = page_totals(a.pages.catalog)
+    expect(web.web.count == 20.0 && !web.calls.available && a.pages.catalog.warning.contains("Functions"), "Web Analytics survives missing Functions access")
+    Mac.fixture(15)
+    handle(mut a, PICKER, now)
+    handle(mut a, ALL_ACCOUNTS, now)
+    drain(mut a, now)
+    expect(a.pages.catalog.included == 34 && a.snapshot.included == 34, "restore both products across accounts")
+    handle(mut a, OPTIONS, now)
+    handle(mut a, SHOW_FIRST + 1, now)
+    handle(mut a, CHARTS, now)
+    handle(mut a, RESIZE, now)
+    handle(mut a, SIZE_STOP + 9, now)
+    handle(mut a, CONNECT, now)
+    let saved = saved_profile(read_mac(0))
+    expect(saved.pages_first && !saved.charts && saved.dashboard == 2 && saved.window_percent == 150, "save display options")
+    handle(mut a, OPTIONS, now)
+    handle(mut a, PRODUCT + 1, now)
+    handle(mut a, BACK, now)
+    expect(a.page == .Overview && both_products(a), "cancel configuration")
+    handle(mut a, OPTIONS, now)
+    handle(mut a, CHARTS + 1, now)
+    handle(mut a, SHOW_FIRST, now)
+    handle(mut a, RESIZE, now)
+    handle(mut a, SIZE_STOP + 4, now)
+    handle(mut a, PRODUCT, now)
+    handle(mut a, CONNECT, now)
+    drain(mut a, now)
+    expect(a.page == .Overview && a.profile.dashboard == 0 && a.profile.charts && a.profile.window_percent == 100, "return to Workers")
+    std.sys.Stdio.eprintln("Pages, Both, project navigation, refresh, permissions, and settings passed.")
+}
+
+priv fn choose_tab(mut a: App, now: i64, code: i32, index: i32) needs { Mac } {
+    Mac.fixture((if code == PRODUCT { 40 } else { 43 }) + index)
+    let action = Mac.event()
+    expect(action == code + index, "native tab action")
+    handle(mut a, action, now)
+    render(a, now)
+    Mac.check_tab(code, index, 0)
+    if a.busy {
+        drain(mut a, now)
+        render(a, now)
+        Mac.check_tab(code, index, 0)
+    }
+}
+
+priv fn check_tabs(mut a: App, now: i64) needs { Mac, std.sys.Stdio } {
+    for step in 0..10 {
+        a.profile.window_percent = 60 + step.to_i32() * 10
+        a.profile.charts = (step % 2 == 0) == multiple(a)
+        // Back restores the saved appearance. Reapply the test appearance
+        // before the next sequence, then enable real native interactions.
+        Mac.fixture(1)
+        Mac.fixture(2)
+        render(a, now)
+        Mac.check_tab(PRODUCT, 0, 1)
+        choose_tab(mut a, now, PRODUCT, 1)
+        if !multiple(a) && step == 0 {
+            expect(a.pages.denied, "Pages denial keeps tab visible")
+            Mac.fixture(15)
+        }
+        choose_tab(mut a, now, PRODUCT, 2)
+        expect(!a.pages.catalog.projects.is_empty(), "tabs show recovered project data")
+        choose_tab(mut a, now, PRODUCT, 0)
+        handle(mut a, OPTIONS, now)
+        render(a, now)
+        Mac.check_tab(GENERAL_TAB, 0, 1)
+        choose_tab(mut a, now, GENERAL_TAB, 1)
+        choose_tab(mut a, now, GENERAL_TAB, 0)
+        Mac.check_tab(PRODUCT, 0, 1)
+        choose_tab(mut a, now, PRODUCT, 2)
+        choose_tab(mut a, now, PRODUCT, 1)
+        choose_tab(mut a, now, PRODUCT, 0)
+        handle(mut a, BACK, now)
+    }
+    std.sys.Stdio.eprintln("Dashboard and Settings tab frames stayed fixed at all ten window sizes.")
 }

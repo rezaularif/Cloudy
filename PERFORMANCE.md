@@ -1,6 +1,35 @@
 # Cloudy performance and interaction review
 
-Tested on an Apple M4 Pro with macOS 27.4, using arm64 release builds of Blood 0.0.25. The scripts in `tests/` build temporary executables with offline data for repeatable measurements. The production build runs independently of these scripts and fixtures. The timings below exclude live Cloudflare requests.
+The scripts in `tests/` build temporary executables with offline data. The production app ships without those fixtures. Timings exclude live Cloudflare requests.
+
+## Workers and Pages preview · January 2, 2027
+
+The two local previews ran on the same Apple M4 Pro with macOS 27.4. Both used Blood 0.0.30 and the shipping arm64 compiler options (`--release --opt=z --lto=thin`). Each number is the median of three run averages from `tests/profile.sh`. The Pages workload has 1,000 projects across two accounts, with two domains per project.
+
+| Work per operation | Earlier preview (16.1) | Updated preview (16.3) | Time saved |
+| --- | ---: | ---: | ---: |
+| Switch between Pages and Both, layout and canvas | 13.910 ms | 4.264 ms | 69% |
+| Repaint Pages | 12.617 ms | 2.480 ms | 80% |
+| Repaint Both | 8.068 ms | 3.124 ms | 61% |
+| Change the dashboard option in Settings, layout | 0.887 ms | 0.554 ms | 38% |
+| Lay out filtered projects | 0.589 ms | 0.362 ms | 39% |
+| Lay out Workers | 0.394 ms | 0.253 ms | 36% |
+| Lay out Pages | 0.440 ms | 0.276 ms | 37% |
+| Lay out Both | 0.455 ms | 0.294 ms | 35% |
+
+Each run alternates products 20 times, paints each warmed canvas 40 times and repeats each layout 100 times. The offscreen measurement uses Cloudy's normal IOSurface drawing path. It excludes event delivery, animation duration and final screen presentation. Parsing 128 Workers took 73 µs before and 72 µs after.
+
+Time sampling located repeated drawing of the header dots and gradients, native menu construction and layout of button bezels. Cloudy now draws the dots individually and reuses a single header raster while the panel is open. It discards the raster on dismissal and redraws it when size, display scale or appearance changes. Product tabs share one header and viewport. Settings menus can reuse a matching set of choices. Pages transfers completed results to the dashboard and computes each account's search match once per query.
+
+### Interaction checks
+
+The old 60% multi-account window went from 579 to 144 points tall when opening an uncached Pages tab. The updated panel stays 462 points tall for that sequence. Longer content scrolls inside it. The native `--tabs` workload rapidly switches products and Settings tabs at ten sizes, with charts on and off. It covers a single account, 34 accounts, permission denial and recovery. In each appearance, all 672 samples kept both the panel and the active control in place within each tab group.
+
+The stress harness handled 2,440 simulated requests per appearance. The Worker chart test completed 360 metric switches and 4,320 hover checks. The median switch took 1.17 ms and the 95th percentile was 2.02 ms. These time the event handler through the Core Animation flush.
+
+In the 34-account window test, physical footprint measured 32.5 MiB at 100%, settled at 45.5 MiB at 150%, and settled at 36.8 MiB after returning to 100%. A five-second idle sample of the installed preview with the panel closed showed a 17.5 MB physical footprint and unchanged CPU time. This short idle sample excludes scheduled refreshes and does not establish long-term memory use.
+
+The prior measurements below used Blood 0.0.25.
 
 ## 0.0.9 Worker metrics and performance
 
@@ -123,6 +152,8 @@ tests/screens.sh
 tests/profile.sh . current
 tests/stress.sh
 tests/stress.sh --dark
+tests/stress.sh --tabs
+tests/stress.sh --tabs --dark
 tests/stress.sh --windows
 tests/stress.sh --worker-windows
 tests/measure.sh current

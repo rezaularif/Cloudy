@@ -1,0 +1,284 @@
+namespace cloudy
+
+// Project metadata is projected by the native bridge. In particular, deployment
+// config, environment variables and Web Analytics tokens never enter this model.
+@derive(std.Json)
+struct PageDeployment {
+    environment: str = ""
+    branch: str = ""
+    stage: str = ""
+    status: str = ""
+    at: i64 = 0
+}
+
+@derive(std.Json)
+struct PageInfo {
+    name: str
+    hosts: Vec<str> = []
+    script: str = ""
+    functions: i32 = -1
+    branch: str = ""
+    production: PageDeployment = PageDeployment {}
+    latest: PageDeployment = PageDeployment {}
+}
+
+@derive(std.Json)
+struct PageCatalog {
+    projects: Vec<PageInfo>
+    more: bool
+}
+
+// Web Analytics measures views and visits. Pages Functions measures production
+// invocations and errors. Keep both separate from Workers usage and billing.
+struct PageTraffic {
+    available: bool = false
+    count: f64 = 0.0
+    other: f64 = 0.0
+    previous: f64 = -1.0
+    previous_other: f64 = -1.0
+    points: Vec<f64> = []
+    secondary: Vec<f64> = []
+}
+
+struct PageProject {
+    owner: u64
+    info: PageInfo
+    web: PageTraffic = PageTraffic {}
+    calls: PageTraffic = PageTraffic {}
+}
+
+struct PageReport {
+    now: i64 = 0
+    range: i32 = ONE_DAY
+    projects: Vec<PageProject> = []
+    views: Vec<f64> = []
+    included: u64 = 0
+    denied: bool = false
+    warning: str = ""
+}
+
+@derive(Copy, Eq)
+enum PagesStep { Catalog, Web, Functions }
+
+struct PagesRead {
+    number: i32 = 1
+    basic: bool = false
+    step: PagesStep = .Catalog
+    rows: Vec<PageProject> = []
+}
+
+struct PagesState {
+    catalog: PageReport = PageReport {}
+    detail: PageReport = PageReport {}
+    selected: u64 = 0
+    from_list: bool = false
+    metric: i32 = 0
+    offset: u64 = 0
+    filter: str = ""
+    error: str = ""
+    denied: bool = false
+    reads: Vec<PagesRead> = []
+    pending: PageReport = PageReport {}
+    queued: u64 = 0
+    finished: u64 = 0
+    single: bool = false
+}
+
+fn pages_screen(a: App) -> bool { a.page == .Pages || a.page == .Projects || a.page == .Project }
+fn home_page(p: Profile) -> Page { if p.dashboard == 1 { .Pages } else { .Overview } }
+fn both_products(a: App) -> bool { a.profile.dashboard == 2 }
+
+struct PageTotals {
+    web: PageTraffic = PageTraffic {}
+    calls: PageTraffic = PageTraffic {}
+}
+
+fn page_totals(report: PageReport) -> PageTotals {
+    let t = PageTotals {}
+    for p in report.projects {
+        if p.web.available { t.web.available = true; t.web.count += p.web.count; t.web.other += p.web.other }
+        if p.calls.available { t.calls.available = true; t.calls.count += p.calls.count; t.calls.other += p.calls.other }
+    }
+    t
+}
+
+fn pages_report(a: App) -> view PageReport from { a } {
+    if a.page == .Project { a.pages.detail } else { a.pages.catalog }
+}
+
+fn page_indices(a: App) -> Vec<u64> {
+    let n = a.pages.catalog.projects.len()
+    let query = std.text.ascii_lower_str(a.pages.filter.trim())
+    if query.is_empty() {
+        let result = Vec.with_capacity<u64>(n)
+        for i in 0..n { result.push(i) }
+        return result
+    }
+    let result: Vec<u64> = []
+    let owners: Vec<bool> = []
+    let any_owner = false
+    if multiple(a) {
+        for account in a.profile.accounts {
+            let hit = std.text.ascii_lower_str(account.name).contains(query)
+            owners.push(hit)
+            if hit { any_owner = true }
+        }
+    }
+    for i in 0..n {
+        let p = a.pages.catalog.projects[i]
+        if (any_owner && p.owner < owners.len() && owners[p.owner]) || p.info.name.contains(query) {
+            result.push(i)
+            continue
+        }
+        for host in p.info.hosts {
+            if host.contains(query) { result.push(i); break }
+        }
+    }
+    result
+}
+
+fn page_status(d: PageDeployment) -> str {
+    match d.status {
+        "success" => if d.stage == "deploy" { "Deployed" } else { "Passed" }
+        "active" => if d.stage == "deploy" { "Deploying" } else { "Building" }
+        "idle" => "Queued"
+        "failure" => "Failed"
+        "canceled" => "Canceled"
+        "skipped" => "Skipped"
+        _ => if d.stage == "queued" { "Queued" } else if d.at > 0 { "Unknown" } else { "No deploy" }
+    }
+}
+
+@derive(Copy)
+struct PageQueryOptions {
+    detail: bool = false
+    basic: bool = false
+}
+
+fn pages_query(id: str, rows: Vec<PageProject>, now: i64, range: i32, dataset: PagesStep, options: PageQueryOptions) -> str {
+    let detail = options.detail
+    let basic = options.basic
+    let web = dataset == .Web
+    let keys: Vec<str> = []
+    for row in rows {
+        if web { for host in row.info.hosts { keys.push(host.clone()) } }
+        else if !row.info.script.is_empty() { keys.push(row.info.script.clone()) }
+    }
+    if keys.is_empty() { return "" }
+    let node = if web { "rumPageloadEventsAdaptiveGroups" } else { "pagesFunctionsInvocationsAdaptiveGroups" }
+    let key = if web { "requestHost" } else { "scriptName" }
+    let values = if web { "count sum { visits }" } else { "sum { requests errors }" }
+    let slot = match bucket(range) { 60 => "datetimeMinute", 3600 => "datetimeHour", _ => "datetimeFifteenMinutes" }
+    let dimension = if detail { "slot: $slot" } else { "key: $key" }
+    let filter = "datetime_geq: \"${iso(now - interval(range))}\", datetime_lt: \"${iso(now)}\", ${key}_in: ${std.json.encode(keys)}"
+    let extra = ""
+    if !basic && detail {
+        let before = now - interval(range)
+        let previous = "datetime_geq: \"${iso(before - interval(range))}\", datetime_lt: \"${iso(before)}\", ${key}_in: ${std.json.encode(keys)}"
+        extra = "previous: $node(limit: 1, filter: { $previous }) { $values }"
+    } else if !basic && web {
+        extra = "trend: $node(limit: 200, filter: { $filter }) { dimensions { slot: $slot } count }"
+    }
+    let query = "query CloudyPages { viewer { accounts(filter: { accountTag: ${std.json.encode(id)} }) { traffic: $node(limit: 1000, filter: { $filter }) { dimensions { $dimension } $values } $extra } } }"
+    std.json.encode(Payload { query })
+}
+
+// Parse an entire dataset before publishing any of it. A partial or malformed
+// response must never turn into a plausible zero for a quieter project.
+fn page_traffic(source: [u8], rows: Vec<PageProject>, now: i64, range: i32, dataset: PagesStep, detail: bool) -> Vec<PageTraffic> fails { std.json.Bad, Problem } {
+    let web = dataset == .Web
+    let root = std.json.Cursor.new(source)
+    if root.opt_field("errors")? is .Some(errors) {
+        let items = errors
+        if items.next_elem()? is .Some(_) { fail .Other }
+    }
+    let accounts = root.field("data")?.field("viewer")?.field("accounts")?
+    let .Some(account) = accounts.next_elem()? else { fail .Access }
+    let data = account.field("traffic")?
+    let result: Vec<PageTraffic> = []
+    let positions = Map.new<str, u64>()
+    let start = first_slot(now, range)
+    let step = bucket(range)
+    let len = ((now - 1 - start) / step + 1).to_u64()
+    if rows.is_empty() || (detail && rows.len() != 1) { fail .Invalid }
+    for i in 0..rows.len() {
+        let info = rows[i].info
+        if web {
+            for host in info.hosts {
+                if positions.contains(host) { fail .Invalid }
+                positions.insert(host.clone(), i)
+            }
+        } else if !info.script.is_empty() {
+            if positions.contains(info.script) { fail .Invalid }
+            positions.insert(info.script.clone(), i)
+        }
+        let entry = PageTraffic { available: !web && info.functions == 1 && !info.script.is_empty() }
+        if detail {
+            entry.points = Vec.filled<f64>(len, 0.0)
+            entry.secondary = Vec.filled<f64>(len, 0.0)
+        }
+        result.push(entry)
+    }
+    if detail && account.opt_field("previous")? is .Some(previous) {
+        let old = previous
+        if old.next_elem()? is .Some(item) {
+            let sum = item.field("sum")?
+            result[0].previous = if web { analytics_number(item, "count")? } else { analytics_number(sum, "requests")? }
+            result[0].previous_other = analytics_number(sum, if web { "visits" } else { "errors" })?
+        }
+    }
+    let seen = Map.new<str, bool>()
+    while data.next_elem()? is .Some(row) {
+        let dimensions = row.field("dimensions")?
+        let key = dimensions.field(if detail { "slot" } else { "key" })?.as_str()?
+        if seen.contains(key) { fail .Invalid }
+        seen.insert(key.clone(), true)
+        let index: u64 = 0
+        let slot: u64 = 0
+        if detail {
+            let stamp = std.time.parse_rfc3339(key) catch { std.Malformed { .. } => fail .Invalid }
+            let at = stamp.ns / 1000000000
+            if at < start || at >= now || (at - start) % step != 0 { fail .Invalid }
+            slot = ((at - start) / step).to_u64()
+        } else {
+            let .Some(i) = positions.lookup(key) else { fail .Invalid }
+            index = i
+        }
+        let sum = row.field("sum")?
+        let count = if web { analytics_number(row, "count")? } else { analytics_number(sum, "requests")? }
+        let other = analytics_number(sum, if web { "visits" } else { "errors" })?
+        result[index].available = true
+        result[index].count += count
+        result[index].other += other
+        if detail {
+            result[index].points[slot] = count
+            result[index].secondary[slot] = other
+        }
+    }
+    if seen.len() >= 1000 && seen.len() < positions.len() { fail .Invalid }
+    result
+}
+
+// Time buckets are aggregated by Cloudflare over the same host filter as the
+// project rows. Do not request one series per project or infer it from totals.
+fn page_trend(source: [u8], now: i64, range: i32) -> Vec<f64> fails { std.json.Bad, Problem } {
+    let accounts = std.json.Cursor.new(source).field("data")?.field("viewer")?.field("accounts")?
+    let .Some(account) = accounts.next_elem()? else { fail .Access }
+    let data = account.field("trend")?
+    let start = first_slot(now, range)
+    let step = bucket(range)
+    let len = ((now - 1 - start) / step + 1).to_u64()
+    let points = Vec.filled<f64>(len, 0.0)
+    let seen = Vec.filled<bool>(len, false)
+    while data.next_elem()? is .Some(row) {
+        let key = row.field("dimensions")?.field("slot")?.as_str()?
+        let stamp = std.time.parse_rfc3339(key) catch { std.Malformed { .. } => fail .Invalid }
+        let at = stamp.ns / 1000000000
+        if at < start || at >= now || (at - start) % step != 0 { fail .Invalid }
+        let slot = ((at - start) / step).to_u64()
+        if seen[slot] { fail .Invalid }
+        seen[slot] = true
+        points[slot] = analytics_number(row, "count")?
+    }
+    points
+}

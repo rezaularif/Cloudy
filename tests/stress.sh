@@ -10,6 +10,7 @@ sh tests/prepare.sh "$out" Stress
 cp tests/AccountsFixture.h "$out/macos/"
 sed -i '' '/^extern service Mac {/a\
     fn live() -> i32 = "cloudy_live";\
+    fn check_tab(code: i32, index: i32, first: i32) = "cloudy_check_tab";\
     fn measure_window(expected: i32) = "cloudy_measure_window";\
     fn fixture(step: i32) = "cloudy_fixture";\
     fn expect(ok: i32, label: [u8]) = "cloudy_expect";

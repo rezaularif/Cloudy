@@ -1,7 +1,7 @@
 Package {
     name: "cloudy"
     entry: "cloudy.main"
-    toolchain: "0.0.27"
+    toolchain: "0.0.30"
     ffi: Ffi {
         symbols: ["cloudy_*"]
         macos: Link {

@@ -1,0 +1,360 @@
+namespace cloudy
+
+priv fn project_tint(d: PageDeployment) -> i32 {
+    match d.status { "success" => 3, "failure" => 4, "active" | "idle" => 2, _ => 1 }
+}
+
+priv fn pages_time(a: App) -> i32 {
+    if reading_pages(a) { a.pages.pending.range } else if a.page == .Projects && a.busy { a.dashboard_range } else { pages_report(a).range }
+}
+
+priv fn page_loading(a: App) -> bool {
+    a.busy && (pages_report(a).now == 0 || pages_report(a).range != pages_time(a))
+}
+
+priv fn pages_header(a: App, w: i32) needs { Mac } {
+    if a.page == .Pages { header(a); return }
+    let x = if w < 400 { 14 } else { 22 }
+    let y = if w < 400 { 9 } else { 15 }
+    let label = if a.page == .Project && a.pages.from_list { "Projects" }
+        else if both_products(a) { "Dashboard" } else { "Pages" }
+    Mac.link_button(label, "arrow-left", x - 7, y, 107, 1, BACK)
+    if a.page == .Projects && multiple(a) {
+        if w < 400 { scope_button(a, 14, 47, 139) }
+        else { scope_button(a, 135, 15, 143) }
+    }
+    Mac.symbol("refresh", "Refresh Pages", w - x - 57, y, 16, 0, REFRESH)
+    Mac.symbol("gear", "Settings", w - x - 25, y, 16, 0, OPTIONS)
+}
+
+priv fn page_message(a: App) -> str {
+    if !a.pages.error.is_empty() { return a.pages.error.clone() }
+    let s = pages_report(a)
+    if a.page != .Project && combined(a) && s.now > 0 && s.included < a.profile.accounts.len() {
+        let n = a.profile.accounts.len()
+        return if s.denied { "${s.included} of $n accounts · Check Pages access" }
+            else { "${s.included} of $n accounts updated" }
+    }
+    s.warning.clone()
+}
+
+priv fn pages_empty(a: App, w: i32, start: i32) needs { Mac } {
+    let x = if w == 400 { 22 } else { 14 }
+    let width = w - 2 * x
+    let loading = a.busy
+    let denied = a.pages.denied || pages_report(a).denied
+    let empty = a.pages.error.is_empty() && !denied
+    let title = if loading { "Loading Pages…" } else if denied { "Allow access to Pages" }
+        else if empty { "No Pages projects yet" } else { "Couldn’t load Pages" }
+    let tall = denied && !loading && a.page == .Pages
+    let content = if loading { 141 } else { 221 + flag(tall) * 124 }
+    let footer = if a.page == .Pages { std.num.max(start + content, dashboard_height(a) - 44) } else { start + content }
+    let y = start + (footer - start - content) / 2
+    Mac.begin(footer + 44, if a.page == .Pages { 12 } else { 11 })
+    if a.page != .Pages { Mac.art(0, 0, w, start + 28, 3) }
+    pages_header(a, w)
+    if a.page == .Pages { release_note(a, 400, 99) }
+    Mac.symbol("window", "", w / 2 - 19, y + 17, 38, 10, 0)
+    Mac.label(title, x, y + 65, width, if w < 320 { 16 } else { 18 }, 1, 0, 1)
+    if loading { return }
+    let first = if denied { "Add Cloudflare Pages → Read" } else if empty { "Create a project in Cloudflare" } else { a.pages.error.clone() }
+    let second = if denied { "to your Cloudflare account token." } else if empty { if multiple(a) { "or choose another account." } else { "to start monitoring it here." } } else { "" }
+    Mac.label(first, x, y + 101, width, if w < 320 { 11 } else { 13 }, 0, 1, 1)
+    Mac.label(second, x, y + 120, width, if w < 320 { 11 } else { 13 }, 0, 1, 1)
+    if tall {
+        line(y + 157)
+        text("Token permissions", 22, y + 174, 182, 14, 1, 0)
+        Mac.link_button("Token guide", "book-open", 249, y + 168, 136, 0, GUIDE)
+        Mac.symbol("window", "", 16, y + 208, 16, 1, 0)
+        text("Cloudflare Pages · Read", 48, y + 214, 214, 13, 0, 0)
+        right("Check access", 263, y + 214, 115, 12, 1, 4)
+        Mac.symbol("chart-bar-trend-up", "", 16, y + 245, 16, 1, 0)
+        text("Account Analytics · Read", 48, y + 251, 214, 13, 0, 0)
+        right("Required", 263, y + 251, 115, 12, 0, 1)
+    }
+    let buttons = y + content - 59
+    let half = (width - 10) / 2
+    let switch_account = empty && multiple(a) && a.page != .Project
+    Mac.button(if denied { "Check again" } else if switch_account { "Switch account" } else { "Token guide" },
+        x, buttons, half, 36, 2, if denied { REFRESH } else if switch_account { PICKER } else { GUIDE })
+    Mac.button(if denied { "Edit token" } else if empty { "Create project" } else { "Refresh" },
+        x + half + 10, buttons, half, 36, 1, if denied { MANAGE_TOKENS } else if empty { NEW_PROJECT } else { REFRESH })
+    if a.page == .Pages { dashboard_footer(a, pages_report(a).now, footer) }
+    else { Mac.link_button("Cloudflare", "external-link", w - x - 110, footer + 8, 115, 0, DASHBOARD) }
+}
+
+priv fn page_value(data: PageTraffic, other: bool, w: i32) -> str {
+    if !data.available { return "—" }
+    let n = if other { data.other } else { data.count }
+    if (w < 74 && n >= 10000.0) || (w < 100 && n >= 1000000.0) { compact(n) } else { quantity(n) }
+}
+
+priv fn project_columns(w: i32, y: i32) needs { Mac } {
+    let x = if w < 400 { 14 } else { 22 }
+    let tiny = w < 320
+    let col = if tiny { 46 } else if w < 400 { 61 } else { 77 }
+    let edge = w - x - 17
+    text("Project", x, y, 93, 11, 0, 1)
+    right("Views", edge - 2 * col, y, col, 11, 0, 1)
+    right(if tiny { "Fn req." } else { "Requests" }, edge - col, y, col, if w < 400 { 10 } else { 11 }, 0, 1)
+}
+
+priv fn project_row(a: App, index: u64, position: u64, w: i32, y: i32, now: i64) needs { Mac } {
+    let p = a.pages.catalog.projects[index]
+    let tiny = w < 320
+    let x = if w < 400 { 14 } else { 22 }
+    let col = if tiny { 46 } else if w < 400 { 61 } else { 77 }
+    let left = if tiny { x } else { x + 30 }
+    let edge = w - x - 17
+    let width = edge - 2 * col - left
+    if !tiny { Mac.symbol("window", "", x - 4, y + 11, 20, 10, 0) }
+    text(p.info.name, left, y + 6, width, if tiny { 11 } else { 13 }, 1, 0)
+    let d = p.info.latest
+    let state = page_status(d)
+    let age = if d.at > 0 { " · ${ago(now, d.at)}" } else { "" }
+    let sub = if multiple(a) { owner_name(a, p.owner) } else if !p.info.hosts.is_empty() { p.info.hosts[0].clone() } else { "Pages" }
+    if multiple(a) { Mac.shape(left, y + 30, 6, 6, 3, owner_color(p.owner)) }
+    let indent = if multiple(a) { 11 } else { 0 }
+    if a.profile.watch && multiple(a) && !tiny {
+        let split = std.num.min<i32>(width - 66, 75)
+        text(sub, left + indent, y + 25, split - indent, 11, 0, 1)
+        text(state, left + split, y + 25, width - split, 11, 0, project_tint(d))
+    } else if a.profile.watch {
+        text(if multiple(a) { "$sub · $state" } else { "$state$age" }, left + indent, y + 25, width - indent, if tiny { 10 } else { 11 }, 0, project_tint(d))
+    } else { text(sub, left + indent, y + 25, width - indent, 11, 0, 1) }
+    if page_loading(a) {
+        for i in 1..3 { Mac.shape(edge - i.to_i32() * col + 8, y + 18, col - 14, 12, 4, 7) }
+    } else {
+        right(page_value(p.web, false, col), edge - 2 * col, y + 16, col, if tiny { 10 } else { 12 }, 3, 0)
+        right(page_value(p.calls, false, col), edge - col, y + 16, col, if tiny { 10 } else { 12 }, 3, 0)
+    }
+    Mac.symbol("chevron-right", "", w - x - 17, y + 10, 13, 13, 0)
+    let label = "View ${p.info.name} · ${owner_name(a, p.owner)} · $state$age"
+    Mac.button(label, x - 6, y, w - 2 * x + 12, 48, 5, action(a, PROJECT + position.to_i32()))
+}
+
+priv fn pages_notice(a: App, w: i32, x: i32, y: i32) needs { Mac } {
+    let s = page_message(a)
+    let access = pages_report(a).denied || a.pages.denied
+    Mac.shape(x, y, w - 2 * x, 31, 8, 18)
+    let width = w - 2 * x - 18 - flag(access) * 52
+    text(s, x + 9, y + 8, width, if w < 320 { 10 } else { 12 }, 1, 4)
+    if access { Mac.button("Guide", w - x - 55, y + 1, 54, 28, 3, GUIDE) }
+}
+
+priv fn projects_view(a: App, now: i64, w: i32) needs { Mac } {
+    let x = if w < 400 { 14 } else { 22 }
+    let width = w - x * 2
+    let tiny = w < 320
+    let y = if w == 400 { 66 } else if multiple(a) { 89 } else { 50 }
+    let s = a.pages.catalog
+    if s.projects.is_empty() { pages_empty(a, w, y); return }
+    let indices = page_indices(a)
+    let n = indices.len()
+    let start = a.pages.offset
+    let end = std.num.min(n, start + PROJECT_STEP)
+    let warning = !page_message(a).is_empty()
+    let search_y = y + 44 + flag(warning) * 40
+    let rows_y = search_y + 70
+    let rows_end = rows_y + std.num.max<i32>(2, (end - start).to_i32()) * 52 + 5
+    let bottom = rows_end + (if w == 400 { 80 } else { 0 })
+    Mac.begin(bottom + 45, 8)
+    Mac.art(0, 0, w, search_y, 3)
+    pages_header(a, w)
+    text(if tiny { "Projects" } else { "All projects · ${s.projects.len()}" }, x, y + 3, width - (if tiny { 136 } else { 165 }), if tiny { 13 } else { 17 }, 1, 0)
+    let selector = if tiny { 134 } else { 164 }
+    Mac.segment("30m|1h|24h|7d", w - x - selector, y, selector, pages_time(a), RANGE)
+    if warning { pages_notice(a, w, x, y + 38) }
+    Mac.search(a.pages.filter, search_y)
+    Mac.search_hint(if w < 400 { "Search projects" } else if multiple(a) { "Search projects, domains or accounts" } else { "Search projects or domains" })
+    project_columns(w, rows_y - 23)
+    for i in start..end { project_row(a, indices[i], i - start, w, rows_y + (i - start).to_i32() * 52, now) }
+    if n == 0 { Mac.label("No matching projects", x, rows_y + 28, width, 13, 0, 1, 1) }
+    if w == 400 {
+        line(rows_end)
+        text("About these metrics", 22, rows_end + 13, 158, 12, 1, 0)
+        Mac.link_button("Web Analytics", "external-link", 245, rows_end + 7, 140, 0, WEB_SETTINGS)
+        text("Views come from Web Analytics. Requests count", 22, rows_end + 35, 356, 12, 0, 1)
+        text("production Functions. A dash means no data is available.", 22, rows_end + 52, 356, 12, 0, 1)
+    }
+    Mac.shape(0, bottom, w, 45, 0, 19)
+    Mac.shape(x, bottom, width, 1, 0, 8)
+    let first = if n == 0 { 0 } else { start + 1 }
+    let status = if reading_pages(a) { "Refreshing…" } else if n > PROJECT_STEP || !a.pages.filter.is_empty() { "$first–$end of $n" }
+        else if now - s.now < 60 { "Updated just now" } else { "Updated ${ago(now, s.now)} ago" }
+    text(status, x, bottom + 14, width - 101, 12, 0, 1)
+    if n <= PROJECT_STEP { Mac.link_button("Cloudflare", "external-link", w - x - 100, bottom + 8, 108, 0, DASHBOARD) }
+    else {
+        if start > 0 { Mac.symbol("arrow-left", "Previous projects", w - x - 67, bottom + 8, 15, 2, PREVIOUS) }
+        if end < n { Mac.symbol("chevron-right", "Next projects", w - x - 24, bottom + 8, 15, 2, NEXT) }
+    }
+}
+
+priv fn page_metric_label(index: i32) -> str {
+    match index { 0 => "Page views", 1 => "Visits", 2 => "Function requests", 3 => "Function errors",
+        4 => "Views per visit", _ => "Error rate" }
+}
+
+priv fn page_metric_value(index: i32, count: f64, other: f64) -> f64 {
+    if index == 4 { return if other <= 0.0 { -1.0 } else { count / other } }
+    if index == 5 { return if count <= 0.0 { -1.0 } else { 100.0 * other / count } }
+    if index % 2 == 0 { count } else { other }
+}
+
+fn page_measure(p: PageProject, index: i32, previous: bool) -> f64 {
+    let data = if index < 2 || index == 4 { p.web } else { p.calls }
+    if !data.available { return -1.0 }
+    if previous { page_metric_value(index, data.previous, data.previous_other) }
+    else { page_metric_value(index, data.count, data.other) }
+}
+
+fn project_series(p: PageProject, index: i32) -> Vec<f64> {
+    let data = if index < 2 || index == 4 { p.web } else { p.calls }
+    if index < 4 { return if index % 2 == 0 { data.points.clone() } else { data.secondary.clone() } }
+    let values: Vec<f64> = []
+    for i in 0..std.num.min(data.points.len(), data.secondary.len()) {
+        values.push(page_metric_value(index, data.points[i], data.secondary[i]))
+    }
+    values
+}
+
+priv fn page_tile(a: App, p: PageProject, index: i32, x: i32, y: i32, width: i32) needs { Mac } {
+    let first = index == 0 || index == 2
+    let tiny = width < 95
+    let gap = if tiny { 7 } else { 12 }
+    let left = if first { x } else { x + gap }
+    let w = if first { width } else { width - gap }
+    if !first { Mac.shape(x, y, 1, 56, 0, 8) }
+    let label = match index {
+        0 => if tiny { "Views" } else { "Page views" }
+        2 => if tiny { "Fn. req." } else { "Fn. requests" }
+        3 => if tiny { "Errors" } else { "Fn. errors" }
+        4 => if tiny { "Per visit" } else { "Views / visit" }
+        _ => page_metric_label(index)
+    }
+    text(label, left, y, w, if tiny { 10 } else { 12 }, 0, 1)
+    if page_loading(a) {
+        Mac.shape(left, y + 21, w - 12, 15, 4, 7)
+        Mac.shape(left, y + 43, 40, 9, 4, 7)
+        return
+    }
+    let n = page_measure(p, index, false)
+    let prev = page_measure(p, index, true)
+    let value = if n < 0.0 { "—" } else if index == 5 { percent(n, 100.0) }
+        else if index == 4 { fixed(n, 2) } else if n >= 1000000.0 || (tiny && n >= 10000.0) { compact(n) } else { quantity(n) }
+    text(value, left, y + 17, w, if tiny { 14 } else if value.len() > 7 { 16 } else { 19 }, 3, 0)
+    let change = comparison(n, prev)
+    let tint = if (index == 3 || index == 5) && prev > 0.0 && n >= 0.0 && n != prev { if n < prev { 3 } else { 4 } } else { 1 }
+    text(change, left, y + 41, w, if tiny { 10 } else { 11 }, 1, tint)
+    if n >= 0.0 {
+        let help = if prev > 0.0 { "$change vs. previous ${range_words(a.pages.detail.range)}" } else { "No previous comparison available." }
+        let inset = if first { gap } else { 0 }
+        Mac.metric_button("${page_metric_label(index)} · $value", help, x - inset, y - 3, width + inset, PAGE_METRIC + index, flag(a.pages.metric == index), gap)
+    }
+}
+
+priv fn page_deploy_row(label: str, d: PageDeployment, branch: str, now: i64, x: i32, y: i32, width: i32) needs { Mac } {
+    let age = if d.at > 0 { "${ago(now, d.at)} ago" } else { "—" }
+    let icon = match d.status { "success" => "circle-check", "failure" => "warning", "active" => "loader", _ => "clock" }
+    Mac.symbol(icon, "", x - 6, y + 9, 17, project_tint(d), 0)
+    text(label, x + 28, y + 4, width - 105, 13, 1, 0)
+    text(if d.branch.is_empty() { branch } else { d.branch }, x + 28, y + 24, width - 105, 11, 0, 1)
+    right(page_status(d), x + width - 77, y + 4, 77, 12, 1, project_tint(d))
+    right(age, x + width - 77, y + 24, 77, 11, 0, 1)
+}
+
+priv fn project_view(a: App, now: i64, w: i32) needs { Mac } {
+    let s = a.pages.detail
+    if s.projects.is_empty() && !reading_pages(a) { pages_empty(a, w, 57); return }
+    let p = current_project(a)
+    let x = if w < 400 { 14 } else { 22 }
+    let width = w - 2 * x
+    let tiny = w < 320
+    let range = pages_time(a)
+    let warning = !page_message(a).is_empty()
+    let loading = page_loading(a)
+    let web = p.web.available || loading
+    let calls = p.calls.available || (loading && p.info.functions != 0)
+    let top: i32 = if tiny { 109 } else { 121 }
+    let chart = top + 56 + (flag(web) + flag(calls)) * 75
+    let after = chart + (if calls || web { 130 } else { 0 })
+    let deployments = after + flag(!web) * 95 + flag(!calls) * 55
+    let preview = p.info.latest.environment == "preview" || p.info.latest.at > p.info.production.at
+    let domain_y = deployments + 104 + flag(preview) * 52
+    let bottom = domain_y + flag(p.info.hosts.len() > 1) * 51 + flag(warning) * 41
+    Mac.begin(bottom + 44, 11)
+    Mac.art(0, 0, w, top, 3)
+    pages_header(a, w)
+    Mac.symbol("window", "", x, top - 59, if tiny { 22 } else { 29 }, 10, 0)
+    let left = x + (if tiny { 32 } else { 42 })
+    text(p.info.name, left, top - 68, w - left - x - 31, if tiny { 16 } else { 20 }, 1, 0)
+    let domain = if p.info.hosts.is_empty() { "Cloudflare Pages" } else { p.info.hosts[0].clone() }
+    let desc = if multiple(a) { "${owner_name(a, p.owner)} · $domain" } else { domain.clone() }
+    text(desc, left, top - 37, w - left - x - 30, if tiny { 10 } else { 12 }, 0, 1)
+    if !p.info.hosts.is_empty() { Mac.symbol("arrow-up-right", "Open $domain", w - x - 24, top - 59, 15, 2, OPEN_SITE) }
+    Mac.shape(x, top, width, 1, 0, 8)
+    text("Activity", x, top + 19, 78, if tiny { 13 } else { 15 }, 1, 0)
+    let selector = if tiny { 134 } else { 164 }
+    Mac.segment("30m|1h|24h|7d", w - x - selector, top + 14, selector, range, RANGE)
+    let col = width / 3
+    for i in 0..3 {
+        let n = i.to_i32()
+        if web { page_tile(a, p, if n == 2 { 4 } else { n }, x + n * col, top + 55, col) }
+        if calls { page_tile(a, p, if n == 2 { 5 } else { n + 2 }, x + n * col, top + 55 + flag(web) * 75, col) }
+    }
+    if web && calls { Mac.shape(x, top + 120, width, 1, 0, 8) }
+    if loading { Mac.shape(x, chart + 23, width, 76, 8, 19) }
+    else if web || calls {
+        let metric = a.pages.metric
+        let source = if metric < 2 || metric == 4 { "Web Analytics" } else { "Production" }
+        text(page_metric_label(metric), x, chart, width - 85, if tiny { 11 } else { 12 }, 1, 0)
+        right(source, w - x - 88, chart, 88, if tiny { 10 } else { 11 }, 0, 1)
+        let points = project_series(p, metric)
+        if !points.is_empty() {
+            Mac.plot(points, x - 4, chart + 23, width + 8, 72, first_slot(s.now, range), bucket(range))
+            Mac.plot_metric(metric + 6)
+            time_labels(x, width, chart + 99, range, if tiny { 10 } else { 11 })
+        }
+    }
+    if !web {
+        Mac.shape(x, after, width, 1, 0, 8)
+        text("No page views recorded", x, after + 12, width, 13, 1, 0)
+        text(if tiny { "Check your Web Analytics setup." } else { "Check that Web Analytics is enabled for this site." }, x, after + 34, width, 12, 0, 1)
+        Mac.link_button("Check Web Analytics", "external-link", x - 7, after + 54, 188, 1, WEB_SETTINGS)
+    }
+    if !calls {
+        Mac.shape(x, deployments - 55, width, 1, 0, 8)
+        Mac.symbol("window", "", x - 6, deployments - 42, 16, 1, 0)
+        text(if p.info.functions == 0 { "Static site · No Pages Functions" } else { "No Functions data" },
+            x + 26, deployments - 36, width - 26, if tiny { 11 } else { 12 }, 0, 1)
+    }
+    Mac.shape(x, deployments, width, 1, 0, 8)
+    text("Deployments", x, deployments + 15, width - 110, 14, 1, 0)
+    Mac.link_button("View history", "external-link", w - x - 108, deployments + 10, 114, 0, DASHBOARD)
+    page_deploy_row("Production", p.info.production, p.info.branch, now, x, deployments + 45, width)
+    if preview {
+        let label = if p.info.latest.environment == "preview" { "Latest preview" } else { "Latest build" }
+        page_deploy_row(label, p.info.latest, "—", now, x, deployments + 97, width)
+    }
+    if p.info.hosts.len() > 1 {
+        Mac.shape(x, domain_y, width, 1, 0, 8)
+        Mac.symbol("link", "", x - 6, domain_y + 11, 15, 1, 0)
+        if !tiny { text("Custom domain", x + 24, domain_y + 17, 104, 12, 0, 1) }
+        let start = if tiny { x + 21 } else { x + 126 }
+        right(p.info.hosts[1], start, domain_y + 17, w - start - x - 20, 12, 0, 2)
+        Mac.symbol("arrow-up-right", "", w - x - 20, domain_y + 11, 12, 2, 0)
+        Mac.button("Open ${p.info.hosts[1]}", start, domain_y + 8, w - x - start + 6, 34, 5, OPEN_DOMAIN)
+    }
+    if warning { pages_notice(a, w, x, bottom - 37) }
+    Mac.shape(0, bottom, w, 44, 0, 19)
+    Mac.shape(x, bottom, width, 1, 0, 8)
+    let updated = if reading_pages(a) { "Refreshing…" } else if now - s.now < 60 { "Just now" } else { "${ago(now, s.now)} ago" }
+    text(updated, x, bottom + 14, width - 100, 12, 0, 1)
+    Mac.link_button("Cloudflare", "external-link", w - x - 100, bottom + 8, 106, 0, DASHBOARD)
+}
+
+fn render_pages(a: App, now: i64, w: i32) needs { Mac } {
+    Mac.compact(w)
+    if a.page == .Project { project_view(a, now, w) }
+    else { projects_view(a, now, w) }
+}

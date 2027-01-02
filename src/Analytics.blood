@@ -89,15 +89,18 @@ priv fn problem(message: str) -> Problem {
     .Other
 }
 
-fn analytics_number(c: std.json.Cursor, name: str) -> f64 fails { std.json.Bad, Problem } {
-    let n = c.field(name)?.as_f64()?
+priv fn check_analytics_number(n: f64) -> f64 fails { Problem } {
     if !std.f64.is_finite(n) || n < 0.0 || n > 1.0e22 { fail .Invalid }
     n
 }
 
-priv fn total(account: std.json.Cursor, level: i32) -> Metrics fails { std.json.Bad, Problem } {
-    let rows = account.field("total")?
-    let .Some(row) = rows.next_elem()? else { return Metrics {} }
+fn analytics_number(c: std.json.Cursor, name: str) -> f64 fails { std.json.Bad, Problem } {
+    check_analytics_number(c.field(name)?.as_f64()?)?
+}
+
+priv fn total(rows: std.json.Cursor, level: i32) -> Metrics fails { std.json.Bad, Problem } {
+    let items = rows
+    let .Some(row) = items.next_elem()? else { return Metrics {} }
     let sum = row.field("sum")?
     let m = Metrics {
         requests: analytics_number(sum, "requests")?
@@ -152,12 +155,12 @@ priv fn worker_positions(s: Snapshot) -> Map<str, u64> {
     positions
 }
 
-priv fn breakdown(mut s: Snapshot, account: std.json.Cursor, mut positions: Map<str, u64>) fails { std.json.Bad, Problem } {
+priv fn breakdown(mut s: Snapshot, events_cur: std.json.Cursor, codes_cur: std.json.Cursor, mut positions: Map<str, u64>) fails { std.json.Bad, Problem } {
     // Share the outcome rows with the Worker directory. Grouping avoids
     // adding one request per Worker or exceeding the GraphQL node budget.
     let seen: Vec<f64> = []
     let failures: Vec<f64> = []
-    let events = account.field("events")?
+    let events = events_cur
     let rows: u64 = 0
     while events.next_elem()? is .Some(row) {
         let d = row.field("dimensions")?
@@ -191,7 +194,7 @@ priv fn breakdown(mut s: Snapshot, account: std.json.Cursor, mut positions: Map<
         s.outcomes.clear()
         s.triggers.clear()
     }
-    let codes = account.field("codes")?
+    let codes = codes_cur
     while codes.next_elem()? is .Some(row) {
         let code = row.field("dimensions")?.field("httpResponseStatus")?.as_u64()?
         let label = if code == 0 { "No HTTP status" } else { "HTTP $code" }
@@ -203,8 +206,8 @@ priv fn breakdown(mut s: Snapshot, account: std.json.Cursor, mut positions: Map<
 }
 
 // A truncated group is unknown rather than zero. Never synthesize a sparkline.
-priv fn recent_activity(mut s: Snapshot, account: std.json.Cursor, mut positions: Map<str, u64>) fails { std.json.Bad, Problem } {
-    let .Some(rows) = account.opt_field("recent")? else { return }
+priv fn recent_activity(mut s: Snapshot, recent_opt: Option<std.json.Cursor>, pulse_opt: Option<std.json.Cursor>, mut positions: Map<str, u64>) fails { std.json.Bad, Problem } {
+    let .Some(rows) = recent_opt else { return }
     if positions.is_empty() && !s.workers.is_empty() { positions = worker_positions(s) }
     let recent = rows
     let count: u64 = 0
@@ -220,7 +223,7 @@ priv fn recent_activity(mut s: Snapshot, account: std.json.Cursor, mut positions
         s.recent = total
         for w in mut s.workers { if w.recent < 0.0 { w.recent = 0.0 } }
     }
-    let .Some(series) = account.opt_field("pulse")? else { return }
+    let .Some(series) = pulse_opt else { return }
     let points = series
     let start = s.now / 60 * 60 - 900
     count = 0
@@ -242,56 +245,246 @@ priv fn recent_activity(mut s: Snapshot, account: std.json.Cursor, mut positions
     if count >= 1000 { for w in mut s.workers { w.spark.clear() } }
 }
 
-priv fn assemble(q: Query, source: [u8]) -> Snapshot fails { std.json.Bad, Problem } {
-    let root = std.json.Cursor.new(source)
-    if root.opt_field("errors")? is .Some(errors) {
-        let items = errors; if items.next_elem()? is .Some(err) {
-            fail problem(err.field("message")?.as_str()?)
+priv fn read_usage_pull(mut p: std.json.Pull, has_cpu: bool, mut usage: Metrics) fails { std.json.Bad, Problem } {
+    p.enter_array()?
+    let first = true
+    while p.next_elem_kind()? is .Some(_) {
+        if !first { p.skip_value()?; continue }
+        first = false
+        p.enter_object()?
+        let has_sum = false
+        while p.next_field_key()? is .Some(k) {
+            let is_sum = std.json.key_eq(k, "sum")
+            if is_sum {
+                has_sum = true
+                p.enter_object()?
+                let has_req = false
+                let has_c = false
+                while p.next_field_key()? is .Some(sk) {
+                    let which: i32 = if std.json.key_eq(sk, "requests") { 1 }
+                        else if has_cpu && std.json.key_eq(sk, "cpuTimeUs") { 2 } else { 0 }
+                    if which == 1 {
+                        usage.requests += check_analytics_number(p.read_f64()?)?
+                        has_req = true
+                    } else if which == 2 {
+                        usage.cpu += check_analytics_number(p.read_f64()?)? / 1000.0
+                        has_c = true
+                    } else { p.skip_value()? }
+                }
+                if !has_req || (has_cpu && !has_c) { fail .Invalid }
+            } else { p.skip_value()? }
+        }
+        if !has_sum { fail .Invalid }
+    }
+}
+
+priv fn read_scripts_pull(mut p: std.json.Pull, mut workers: Vec<Worker>) fails { std.json.Bad, Problem } {
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(_) {
+        p.enter_object()?
+        let name = ""
+        let has_name = false
+        let requests = 0.0
+        let errors = 0.0
+        let has_req = false
+        let has_err = false
+        while p.next_field_key()? is .Some(k) {
+            let which: i32 = if std.json.key_eq(k, "dimensions") { 1 }
+                else if std.json.key_eq(k, "sum") { 2 } else { 0 }
+            if which == 1 {
+                p.enter_object()?
+                while p.next_field_key()? is .Some(dk) {
+                    let is_script = std.json.key_eq(dk, "scriptName")
+                    if is_script {
+                        name = p.read_str()?
+                        has_name = true
+                    } else { p.skip_value()? }
+                }
+            } else if which == 2 {
+                p.enter_object()?
+                while p.next_field_key()? is .Some(sk) {
+                    let sw: i32 = if std.json.key_eq(sk, "requests") { 1 }
+                        else if std.json.key_eq(sk, "errors") { 2 } else { 0 }
+                    if sw == 1 {
+                        requests = check_analytics_number(p.read_f64()?)?
+                        has_req = true
+                    } else if sw == 2 {
+                        errors = check_analytics_number(p.read_f64()?)?
+                        has_err = true
+                    } else { p.skip_value()? }
+                }
+            } else { p.skip_value()? }
+        }
+        if !has_name { fail .Invalid }
+        if name.is_empty() { continue }
+        if !has_req || !has_err { fail .Invalid }
+        workers.push(Worker { name, stats: Metrics { requests, errors } })
+    }
+}
+
+priv fn read_trend_pull(mut p: std.json.Pull, base: i64, step: i64, now: i64, mut points: Vec<f64>) fails { std.json.Bad, Problem } {
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(_) {
+        p.enter_object()?
+        let slot = ""
+        let has_slot = false
+        let requests = 0.0
+        let has_req = false
+        while p.next_field_key()? is .Some(k) {
+            let which: i32 = if std.json.key_eq(k, "dimensions") { 1 }
+                else if std.json.key_eq(k, "sum") { 2 } else { 0 }
+            if which == 1 {
+                p.enter_object()?
+                while p.next_field_key()? is .Some(dk) {
+                    let is_slot = std.json.key_eq(dk, "slot")
+                    if is_slot {
+                        slot = p.read_str()?
+                        has_slot = true
+                    } else { p.skip_value()? }
+                }
+            } else if which == 2 {
+                p.enter_object()?
+                while p.next_field_key()? is .Some(sk) {
+                    let is_req = std.json.key_eq(sk, "requests")
+                    if is_req {
+                        requests = check_analytics_number(p.read_f64()?)?
+                        has_req = true
+                    } else { p.skip_value()? }
+                }
+            } else { p.skip_value()? }
+        }
+        if !has_slot || !has_req { fail .Invalid }
+        let t = std.time.parse_rfc3339(slot) catch { std.Malformed { .. } => fail .Invalid }
+        let second = t.ns / 1000000000
+        if second >= base && second < now {
+            points[((second - base) / step).to_u64()] += requests
         }
     }
-    let accounts = root.field("data")?.field("viewer")?.field("accounts")?
-    let .Some(account) = accounts.next_elem()? else { fail .Access }
+}
+
+priv fn account_key(k: [u8]) -> i32 {
+    if std.json.key_eq(k, "scripts") { 1 }
+    else if std.json.key_eq(k, "total") { 2 }
+    else if std.json.key_eq(k, "trend") { 3 }
+    else if std.json.key_eq(k, "events") { 4 }
+    else if std.json.key_eq(k, "codes") { 5 }
+    else if std.json.key_eq(k, "recent") { 6 }
+    else if std.json.key_eq(k, "pulse") { 7 }
+    else if k.len() == 6 && k[0] == 'u' && k[1] == 's' && k[2] == 'a' && k[3] == 'g' && k[4] == 'e' &&
+        k[5] >= '0' && k[5] <= '4' { 10 + (k[5] - '0').to_i32() }
+    else { 0 }
+}
+
+priv fn assemble(q: Query, source: [u8]) -> Snapshot fails { std.json.Bad, Problem } {
+    let p = std.json.Pull.new(source)
+    p.enter_object()?
+    let usage_chunks: u64 = 0
+    let start = period(q.plan, q.now).start
+    while start < q.now {
+        start += 7 * 86400
+        usage_chunks += 1
+    }
+    let base = first_slot(q.now, q.range)
+    let step = bucket(q.range)
     let result = Snapshot {
         plan: q.plan, now: q.now, range: q.range, worker: q.worker.clone()
-        stats: total(account, q.level)?, detailed: q.level == 0, has_cpu: q.level < 2
+        detailed: q.level == 0, has_cpu: q.level < 2
+        points: Vec.filled<f64>(((q.now - 1 - base) / step + 1).to_u64(), 0.0)
     }
-    let start = period(q.plan, q.now).start
-    let i: u64 = 0
-    while start < q.now {
-        let rows = account.field("usage$i")?
-        if rows.next_elem()? is .Some(row) {
-            let sum = row.field("sum")?
-            result.usage.requests += analytics_number(sum, "requests")?
-            if result.has_cpu { result.usage.cpu += analytics_number(sum, "cpuTimeUs")? / 1000.0 }
-        }
-        start += 7 * 86400
-        i += 1
+    let has_data = false
+    let has_account = false
+    let has_total = false
+    let has_scripts = false
+    let has_trend = false
+    let ev_a: u64 = 0; let ev_b: u64 = 0; let has_events = false
+    let cd_a: u64 = 0; let cd_b: u64 = 0; let has_codes = false
+    let rc_a: u64 = 0; let rc_b: u64 = 0; let has_recent = false
+    let pl_a: u64 = 0; let pl_b: u64 = 0; let has_pulse = false
+    let usage_mask: u64 = 0
+    while p.next_field_key()? is .Some(rk) {
+        let rkind: i32 = if std.json.key_eq(rk, "errors") { 1 } else if std.json.key_eq(rk, "data") { 2 } else { 0 }
+        if rkind == 1 {
+            if p.peek_kind()? == .Null { p.read_null()? }
+            else {
+                let a = p.offset(); p.skip_value()?; let b = p.offset()
+                let err_cur = std.json.Cursor.new(source[a..b])
+                if err_cur.next_elem()? is .Some(err) {
+                    fail problem(err.field("message")?.as_str()?)
+                }
+            }
+        } else if rkind == 2 {
+            has_data = true
+            if p.peek_kind()? == .Null { p.read_null()?; continue }
+            p.enter_object()?
+            while p.next_field_key()? is .Some(dk) {
+                let is_viewer = std.json.key_eq(dk, "viewer")
+                if is_viewer {
+                    p.enter_object()?
+                    while p.next_field_key()? is .Some(vk) {
+                        let is_accounts = std.json.key_eq(vk, "accounts")
+                        if is_accounts {
+                            p.enter_array()?
+                            while p.next_elem_kind()? is .Some(_) {
+                                if has_account { p.skip_value()?; continue }
+                                has_account = true
+                                p.enter_object()?
+                                while p.next_field_key()? is .Some(ak) {
+                                    let kind = account_key(ak)
+                                    if kind == 1 {
+                                        has_scripts = true
+                                        if q.worker.is_empty() { read_scripts_pull(mut p, mut result.workers)? }
+                                        else { p.skip_value()? }
+                                    } else if kind == 2 {
+                                        has_total = true
+                                        let a = p.offset(); p.skip_value()?; let b = p.offset()
+                                        result.stats = total(std.json.Cursor.new(source[a..b]), q.level)?
+                                    } else if kind == 3 {
+                                        has_trend = true
+                                        read_trend_pull(mut p, base, step, q.now, mut result.points)?
+                                    } else if kind == 4 {
+                                        has_events = true
+                                        ev_a = p.offset(); p.skip_value()?; ev_b = p.offset()
+                                    } else if kind == 5 {
+                                        has_codes = true
+                                        cd_a = p.offset(); p.skip_value()?; cd_b = p.offset()
+                                    } else if kind == 6 {
+                                        has_recent = true
+                                        rc_a = p.offset(); p.skip_value()?; rc_b = p.offset()
+                                    } else if kind == 7 {
+                                        has_pulse = true
+                                        pl_a = p.offset(); p.skip_value()?; pl_b = p.offset()
+                                    } else if kind >= 10 && (kind - 10).to_u64() < usage_chunks {
+                                        let bit: u64 = 1u64 << (kind - 10).to_u64()
+                                        if (usage_mask & bit) == 0 {
+                                            usage_mask |= bit
+                                            read_usage_pull(mut p, result.has_cpu, mut result.usage)?
+                                        } else { p.skip_value()? }
+                                    } else { p.skip_value()? }
+                                }
+                            }
+                        } else { p.skip_value()? }
+                    }
+                } else { p.skip_value()? }
+            }
+        } else { p.skip_value()? }
     }
+    if !has_data { fail .Invalid }
+    if !has_account { fail .Access }
+    if !has_total || !has_trend { fail .Invalid }
+    if usage_chunks > 0 && usage_mask != (1u64 << usage_chunks) - 1 { fail .Invalid }
     if q.worker.is_empty() {
-        let scripts = account.field("scripts")?
-        while scripts.next_elem()? is .Some(row) {
-            let name = row.field("dimensions")?.field("scriptName")?.as_str()?
-            if name.is_empty() { continue }
-            let sum = row.field("sum")?
-            let stats = Metrics { requests: analytics_number(sum, "requests")?, errors: analytics_number(sum, "errors")? }
-            result.workers.push(Worker { name, stats })
-        }
+        if !has_scripts { fail .Invalid }
         rank_workers(mut result)
     }
     let positions = Map.new<str, u64>()
-    if result.detailed { breakdown(mut result, account, mut positions)? }
-    if q.worker.is_empty() && q.level == 0 && i <= 4 { recent_activity(mut result, account, mut positions)? }
-    let base = first_slot(q.now, q.range)
-    let step = bucket(q.range)
-    result.points = Vec.filled<f64>(((q.now - 1 - base) / step + 1).to_u64(), 0.0)
-    let trend = account.field("trend")?
-    while trend.next_elem()? is .Some(row) {
-        let slot = row.field("dimensions")?.field("slot")?.as_str()?
-        let t = std.time.parse_rfc3339(slot) catch { std.Malformed { .. } => fail .Invalid }
-        let second = t.ns / 1000000000
-        if second >= base && second < q.now {
-            result.points[((second - base) / step).to_u64()] += analytics_number(row.field("sum")?, "requests")?
-        }
+    if result.detailed {
+        if !has_events || !has_codes { fail .Invalid }
+        breakdown(mut result, std.json.Cursor.new(source[ev_a..ev_b]), std.json.Cursor.new(source[cd_a..cd_b]), mut positions)?
+    }
+    if q.worker.is_empty() && q.level == 0 && usage_chunks <= 4 {
+        let rec: Option<std.json.Cursor> = if has_recent { .Some(std.json.Cursor.new(source[rc_a..rc_b])) } else { .None }
+        let pul: Option<std.json.Cursor> = if has_pulse { .Some(std.json.Cursor.new(source[pl_a..pl_b])) } else { .None }
+        recent_activity(mut result, rec, pul, mut positions)?
     }
     result
 }

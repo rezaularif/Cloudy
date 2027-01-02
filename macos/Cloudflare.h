@@ -43,6 +43,7 @@ static NSInteger epoch(id raw){
     return (NSInteger)(days*86400+h*3600+m*60+sec-tz);
 }
 #include "Subscriptions.h"
+#include "Pages.h"
 
 // The original connection keeps the "analytics" item. New credentials
 // use the normalized Cloudflare account ID, never an editable display name.
@@ -149,15 +150,16 @@ static void takeResponse(void) {
     lookupToken=[r[@"lookup"] length]?r[@"lookup"]:nil;lookupKey=r[@"key"];
     if(!lookupToken)account.enabled=secret.enabled=accountName.enabled=YES;
 }
-// Lookup and analytics share the same generation, cancellation and Keychain
-// policy. A single interactive approval covers the pair of requests.
-static void cloudRequest(NSData *body,NSString *accountID,int useField) {
+// A read and its follow-up requests share one cancellation generation and
+// one credential. takeResponse hands the credential only to the matching route.
+typedef NS_ENUM(int, CloudRead) { GraphRead, PlanRead, ProjectRead, PagesGraphRead };
+static void cloudRequest(NSData *body,NSString *path,int useField,CloudRead kind,int number) {
     if(capturing)return;
     NSUInteger serial=generation;
     NSString *key=routeKey;
     int slot=routeSlot;
     if(!requests)requests=[NSMutableDictionary new];
-    BOOL lookup=accountID!=nil;
+    BOOL lookup=path!=nil;
     NSData *input=useField==1 ? candidate : ([lookupKey isEqual:key]?lookupToken:nil);
     lookupToken=nil;reply=nil;
     account.enabled=NO;secret.enabled=NO;accountName.enabled=NO;
@@ -169,26 +171,28 @@ static void cloudRequest(NSData *body,NSString *accountID,int useField) {
                 if(!lookup)cancelMetrics();
                 deliver(slot,-1,nil,key,nil);return;
             }
-            NSString *url=lookup?[NSString stringWithFormat:@"https://api.cloudflare.com/client/v4/accounts/%@/subscriptions",accountID]:
+            NSString *url=lookup?[@"https://api.cloudflare.com/client/v4/accounts/" stringByAppendingString:path]:
                 @"https://api.cloudflare.com/client/v4/graphql";
             NSMutableURLRequest *req=[NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
             if(lookup) {
-                req.HTTPMethod=@"GET";req.timeoutInterval=6;
+                req.HTTPMethod=@"GET";req.timeoutInterval=kind==PlanRead?6:15;
             } else {
                 req.HTTPMethod=@"POST";req.HTTPBody=body;
                 [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
             }
             [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
             [req setValue:[@"Bearer " stringByAppendingString:string(token.bytes,token.length)] forHTTPHeaderField:@"Authorization"];
-            if(!lookup && metricQueries)startMetrics([req valueForHTTPHeaderField:@"Authorization"]);
+            if(kind==GraphRead && metricQueries)startMetrics([req valueForHTTPHeaderField:@"Authorization"]);
             NSURLSessionDataTask *task=[session dataTaskWithRequest:req completionHandler:^(NSData *result,NSURLResponse *response,NSError *error){
                 NSInteger status=error?0:((NSHTTPURLResponse *)response).statusCode;
-                NSData *payload=lookup?workersPlan(result,status,(NSInteger)NSDate.date.timeIntervalSince1970):
-                    (result.length<=8388608?result:nil);
+                NSData *payload=nil;
+                if(kind==PlanRead)payload=workersPlan(result,status,(NSInteger)NSDate.date.timeIntervalSince1970);
+                else if(kind==ProjectRead)payload=status==200?pageMetadata(result,number):nil;
+                else if(result.length<=8388608)payload=result;
                 dispatch_async(dispatch_get_main_queue(), ^{
                     if(serial!=generation)return;
                     [requests removeObjectForKey:@(slot)];
-                    deliver(slot,status,payload,key,lookup?token:nil);
+                    deliver(slot,status,payload,key,kind==GraphRead?nil:token);
                 });
             }];
             requests[@(slot)]=task;[task resume];
@@ -200,8 +204,20 @@ void cloudy_detect(const void *p,size_t n,int useField) { @autoreleasepool {
     if(!isHex32(identifier)){
         deliver(routeSlot,400,nil,routeKey,nil);return;
     }
-    cloudRequest(nil,identifier,useField);
+    cloudRequest(nil,[identifier stringByAppendingString:@"/subscriptions"],useField,PlanRead,0);
 }}
 void cloudy_send(const void *data,size_t n,int useField) { @autoreleasepool {
-    cloudRequest([NSData dataWithBytes:data length:n],nil,useField);
+    cloudRequest([NSData dataWithBytes:data length:n],nil,useField,GraphRead,0);
+}}
+void cloudy_projects(const void *p,size_t n,const void *project,size_t len,int number,int useField) { @autoreleasepool {
+    NSString *identifier=string(p,n), *name=string(project,len);
+    if(!isHex32(identifier) || (len?!pageProjectName(name):number<1 || number>100)){
+        deliver(routeSlot,400,nil,routeKey,nil);return;
+    }
+    NSString *path=len?[NSString stringWithFormat:@"%@/pages/projects/%@",identifier,name]:
+        [NSString stringWithFormat:@"%@/pages/projects?page=%d&per_page=10",identifier,number];
+    cloudRequest(nil,path,useField,ProjectRead,len?0:number);
+}}
+void cloudy_pages_query(const void *data,size_t n) { @autoreleasepool {
+    cloudRequest([NSData dataWithBytes:data length:n],nil,0,PagesGraphRead,0);
 }}

@@ -14,11 +14,12 @@ fn scope_history(a: App) needs { Mac } {
 }
 
 fn monitor_accounts(a: App) needs { Mac } {
-    Mac.watch(std.json.encode(a.profile.accounts), if a.profile.watch { 1 } else { 0 }, if a.profile.refresh == 3 { 0 } else { 1 })
+    Mac.watch(std.json.encode(a.profile.accounts), if a.profile.watch && a.profile.dashboard != 1 { 1 } else { 0 }, if a.profile.refresh == 3 { 0 } else { 1 })
     scope_history(a)
 }
 
 fn reset_accounts(mut a: App) {
+    a.pages = PagesState {}
     a.accounts.clear()
     for _ in 0..a.profile.accounts.len() { a.accounts.push(AccountState {}) }
     a.scope = 0
@@ -106,7 +107,7 @@ fn rank_workers(mut s: Snapshot) {
 
 fn worker_step(a: App) -> u64 {
     if !multiple(a) { return 10 }
-    match a.profile.window_percent { 60 => 6, 80 => 8, _ => 10 }
+    std.num.min<u64>(10, a.profile.window_percent.to_u64() / 10)
 }
 
 fn history_indices(a: App) -> Vec<u64> {
@@ -140,26 +141,30 @@ priv fn row_before(a: App, picker: bool, x: DirectoryRow, y: DirectoryRow) -> bo
     else { x.index < y.index }
 }
 
+fn project_count(n: u64) -> str { if n == 1 { "1 project" } else { "$n projects" } }
+
 fn directory_rows(a: App, picker: bool) -> Vec<DirectoryRow> {
-    let rows: Vec<DirectoryRow> = []
+    let rows = Vec.with_capacity<DirectoryRow>(a.profile.accounts.len())
     let search = std.text.ascii_lower_str(a.search.trim())
     for i in 0..a.profile.accounts.len() {
         let c = a.profile.accounts[i]
         if !search.is_empty() && !std.text.ascii_lower_str(c.name).contains(search) && !c.id.contains(search) { continue }
         let state = a.accounts[i]
         let plan = match state.plan.kind { PLAN_FREE => "Free", PLAN_PAID => "Paid", _ => "Analytics" }
-        let issue = !state.issue.is_empty()
+        let workers_error = a.profile.dashboard != 1 && !state.issue.is_empty()
+        let pages_error = a.profile.dashboard != 0 && state.pages_issue
+        let issue = workers_error || pages_error
         let noun = if state.count == 1 { "Worker" } else { "Workers" }
-        let meta = if issue { "Check connection" } else if state.plan.checked == 0 { "Awaiting refresh" }
+        let meta = if workers_error { "Check connection" } else if pages_error { "Check Pages access" }
+            else if a.profile.dashboard == 1 { if state.pages_checked { project_count(state.projects) } else { "Awaiting refresh" } }
+            else if state.plan.checked == 0 { "Awaiting refresh" }
+            else if both_products(a) && state.pages_checked { "${state.count} $noun · ${project_count(state.projects)}" }
             else { "$plan · ${state.count} $noun" }
-        let item = DirectoryRow { index: i, name: c.name.clone(), meta, issue, selected: picker && a.scope == i + 1,
-            suffix: "•••• ${c.id[28..32]}" }
-        rows.push(item)
-        let j = rows.len() - 1
-        while j > 0 && row_before(a, picker, rows[j], rows[j - 1]) {
-            rows.swap(j, j - 1)
-            j -= 1
-        }
+        rows.push(DirectoryRow { index: i, name: c.name.clone(), meta, issue, selected: picker && a.scope == i + 1,
+            suffix: "•••• ${c.id[28..32]}" })
+    }
+    rows.sort_by { x, y =>
+        if row_before(a, picker, x, y) { .Less } else if row_before(a, picker, y, x) { .Greater } else { .Equal }
     }
     if picker && !rows.is_empty() && a.profile.accounts[rows[0].index].pinned {
         rows[0].section = "Pinned"
@@ -170,10 +175,14 @@ fn directory_rows(a: App, picker: bool) -> Vec<DirectoryRow> {
     rows
 }
 
-fn directory_count(a: App) -> u64 {
+fn directory_summary(a: App) -> str {
+    let projects = a.profile.dashboard == 1 || (a.page == .Picker && a.picker_from == .Projects)
     let n: u64 = 0
-    for state in a.accounts { if state.issue.is_empty() { n += state.count } }
-    n
+    for state in a.accounts {
+        if projects { n += state.projects }
+        else if state.issue.is_empty() { n += state.count }
+    }
+    if projects { project_count(n) } else { "$n Workers" }
 }
 
 // Authorize only the specific locked connections targeted by a manual read.

@@ -1,6 +1,6 @@
 // The browser can take focus while this floating, non-modal guide stays visible.
-static const CGFloat stepTop[]={15,66,131,182,542};
-static const CGFloat permissionLeft[]={297,218,236};
+static const CGFloat stepTop[]={15,66,131,182,624};
+static const CGFloat permissionLeft[]={297,236,218,236};
 static CGFloat permissionTop(int row){return 247+82*row;}
 @interface GuideCard : NSView
 @end
@@ -11,7 +11,7 @@ static CGFloat permissionTop(int row){return 247+82*row;}
     fill(dirty,0,ink(6));
     for(int i=0;i<5;i++)fill(NSMakeRect(20,stepTop[i]-3,25,25),9,ink(14));
     // These examples match Cloudflare's controls. They never accept clicks.
-    for(int i=0;i<3;i++) {
+    for(int i=0;i<4;i++) {
         CGFloat y=permissionTop(i), x=permissionLeft[i];
         fill(NSMakeRect(58,y,320,76),10,ink(8));
         fill(NSMakeRect(59,y+1,318,74),9,ink(6));
@@ -25,7 +25,7 @@ static CGFloat permissionTop(int row){return 247+82*row;}
         NSRect box=NSMakeRect(x+7,y+43,20,20);
         fill(box,6,rgb(0x080808));
         drawIcon(@"check",NSInsetRect(box,3,3),5);
-        if(i==2) {
+        if(i==1 || i==3) {
             fill(NSMakeRect(310,y+44,18,18),5,rgb(0xd5d5d5));
             fill(NSMakeRect(311,y+45,16,16),4,NSColor.whiteColor);
         }
@@ -46,12 +46,12 @@ static NSTextField *guideLabel(NSString *text,NSRect frame,CGFloat size,int weig
 static void prepareGuide(void) {
     if(guide)return;
     NSRect area=availableFrame();
-    CGFloat scale=MIN(1,(NSHeight(area)-58)/700);
-    guide=[[NSPanel alloc] initWithContentRect:NSMakeRect(0,0,400*scale,700*scale)
+    CGFloat scale=MIN(1,(NSHeight(area)-58)/782);
+    guide=[[NSPanel alloc] initWithContentRect:NSMakeRect(0,0,400*scale,782*scale)
         styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskUtilityWindow
         backing:NSBackingStoreBuffered defer:NO];
     guide.contentView=[[GuideCard alloc] initWithFrame:guide.contentView.bounds];
-    guide.contentView.bounds=NSMakeRect(0,0,400,700);
+    guide.contentView.bounds=NSMakeRect(0,0,400,782);
     guide.releasedWhenClosed=NO;guide.hidesOnDeactivate=NO;guide.floatingPanel=YES;
     guide.collectionBehavior=NSWindowCollectionBehaviorCanJoinAllSpaces|NSWindowCollectionBehaviorFullScreenAuxiliary;
     guide.title=@"Cloudy   ·   Token guide";
@@ -67,35 +67,31 @@ static void prepareGuide(void) {
         guideLabel(steps[i][0],NSMakeRect(58,y,325,20),14,1,ink(0));
         guideLabel(steps[i][1],NSMakeRect(58,y+22,322,53),13,0,ink(1));
     }
-    NSArray *groups=@[@"Analytics & Logs",@"Developer Platform",@"Account & Billing"];
-    NSArray *purposes=@[@"Required",@"Optional · Builds",@"Optional · Plan"];
-    NSArray *resources=@[@"Account Analytics",@"Workers",@"Billing"];
-    for(int i=0;i<3;i++) {
+    NSArray *groups=@[@"Analytics & Logs",@"Developer Platform",@"Developer Platform",@"Account & Billing"];
+    NSArray *purposes=@[@"Required",@"Optional · Pages",@"Optional · Builds",@"Optional · Plan"];
+    NSArray *resources=@[@"Account Analytics",@"Cloudflare Pages",@"Workers",@"Billing"];
+    for(int i=0;i<4;i++) {
         CGFloat y=permissionTop(i), x=permissionLeft[i];
         guideLabel(groups[i],NSMakeRect(88,y+7,160,20),13,1,ink(0));
         guideLabel(purposes[i],NSMakeRect(249,y+8,118,18),12,1,ink(i?1:2)).alignment=NSTextAlignmentRight;
         guideLabel(resources[i],NSMakeRect(87,y+45,x-91,21),13,1,ink(17));
-        NSString *choice=i==1?@"Metadata Read":@"Read";
-        NSTextField *read=guideLabel(choice,NSMakeRect(x+32,y+44,i==1?118:42,22),14,0,rgb(0x171717));
+        NSString *choice=i==2?@"Metadata Read":@"Read";
+        NSTextField *read=guideLabel(choice,NSMakeRect(x+32,y+44,i==2?118:42,22),14,0,rgb(0x171717));
         [read setAccessibilityLabel:[NSString stringWithFormat:@"%@, %@ selected in Cloudflare",resources[i],choice]];
-        if(i==2) [guideLabel(@"Edit",NSMakeRect(332,y+44,38,22),14,0,rgb(0x171717)) setAccessibilityLabel:@"Edit unchecked"];
+        if(i==1 || i==3) [guideLabel(@"Edit",NSMakeRect(332,y+44,38,22),14,0,rgb(0x171717)) setAccessibilityLabel:@"Edit unchecked"];
     }
     guideLabel(@"Billing Read includes invoices and your billing profile. Cloudy only checks subscriptions.",
-        NSMakeRect(58,495,326,43),12,0,ink(1));
+        NSMakeRect(58,577,326,43),12,0,ink(1));
     for(int i=0;i<2;i++) {
-        CloudButton *b=[[CloudButton alloc] initWithFrame:NSMakeRect(22+i*183,610,173,38)];
+        CloudButton *b=[[CloudButton alloc] initWithFrame:NSMakeRect(22+i*183,692,173,38)];
         b.bordered=NO;b.style=i?1:2;b.title=i?@"Open Cloudflare":@"Back to Cloudy";
         b.target=host;b.action=i?@selector(showTokens:):@selector(backToApp:);
         [guide.contentView addSubview:b];
     }
-    guideLabel(@"For build status, select only Metadata Read.",NSMakeRect(12,667,376,24),12,0,ink(1)).alignment=NSTextAlignmentCenter;
+    guideLabel(@"Choose Read for Cloudflare Pages. Leave Edit off.",NSMakeRect(12,749,376,24),12,0,ink(1)).alignment=NSTextAlignmentCenter;
     [guide setFrameTopLeftPoint:NSMakePoint(NSMaxX(area)-NSWidth(guide.frame)-20,NSMaxY(area)-16)];
-}
-static void showGuide(void) {
-    if(capturing)return;
-    prepareGuide();[guide orderFrontRegardless];
 }
 void cloudy_guide(int openBrowser) { @autoreleasepool {
     if(capturing)return;
-    dismissPanel();showGuide();if(openBrowser)[host showTokens:nil];
+    dismissPanel();prepareGuide();[guide orderFrontRegardless];if(openBrowser)[host showTokens:nil];
 }}

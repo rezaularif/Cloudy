@@ -11,6 +11,6 @@ out="$(mktemp -d "build/profiling/$tag.XXXXXX")"
 trap 'rm -rf "$out"' EXIT
 sh tests/prepare.sh "$out" Profile "$base"
 # Keep the same compiler and underlying test data across both revisions.
-(cd "$out"; blood build --release -o bench)
+(cd "$out"; blood build --release --opt=z --lto=thin -o bench)
 test -x "$out/bench"
 for n in 1 2 3; do "$out/bench"; done

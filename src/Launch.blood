@@ -10,7 +10,7 @@ pub fn main() {
         if valid_profile(p) {
             a.profile = p
             Mac.appearance(a.profile.appearance)
-            a.page = .Overview
+            a.page = home_page(a.profile)
             reset_accounts(mut a)
             monitor_accounts(a)
             Mac.schedule(cadence(a.profile.refresh))
@@ -27,9 +27,10 @@ pub fn main() {
             let time = seconds()
             if code == OPENED && Mac.visible() == 0 { a.resizing = false; a.changelog.clear() }
             let previous_page = a.page
+            let was_pages = reading_pages(a)
             if code != OPENED || (a.page != .Connect && a.page != .Confirm) { handle(mut a, code, time) }
             if previous_page != a.page || opening_worker(a) { a.changelog.clear() }
-            if (code == RESPONSE || code == METRICS_READY) && a.busy { continue }
+            if (code == RESPONSE || code == METRICS_READY) && a.busy && was_pages == reading_pages(a) { continue }
             if a.page == .Picker && (code == RESPONSE || code == TICK) { caption(a); continue }
             if code == BUILD_EVENT && (a.page == .Picker || a.page == .Connect || a.page == .Confirm || a.page == .Details || a.page == .All) { caption(a); continue }
             if code == OPENED || Mac.visible() == 1 {

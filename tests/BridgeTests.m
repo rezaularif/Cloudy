@@ -62,6 +62,37 @@ static NSDictionary *projectPlan(NSDictionary *response,NSInteger status) {
     assert(result.count==3 && result[@"kind"] && result[@"start"] && result[@"end"]);
     return result;
 }
+static NSData *fixtureJSON(id object) {
+    return [NSJSONSerialization dataWithJSONObject:object options:0 error:nil];
+}
+
+static void testPageMetadata(void) {
+    NSDictionary *deploy=@{@"environment":@"production",@"uses_functions":@YES,
+        @"latest_stage":@{@"name":@"deploy",@"status":@"success",@"ended_on":@"2026-12-28T12:00:00.123Z"},
+        @"deployment_trigger":@{@"metadata":@{@"branch":@"main",@"commit_message":@"sensitive-canary"}}};
+    NSDictionary *project=@{@"name":@"shop",@"production_script_name":@"shop-production",
+        @"subdomain":@"Shop.pages.dev",@"domains":@[@"shop.pages.dev",@"shop.example.net",@"user@bad.example",@"bad.example/path",NSNull.null],
+        @"canonical_deployment":deploy,@"latest_deployment":@{@"environment":@"preview",
+        @"latest_stage":@{@"name":@"build",@"status":@"failure"}},
+        @"deployment_configs":@{@"production":@{@"env_vars":@{@"PRIVATE":@"sensitive-canary"},@"web_analytics_token":@"sensitive-canary"}}};
+    NSDictionary *envelope=@{@"success":@YES,@"result":@[project],@"result_info":@{@"page":@1,@"total_pages":@2}};
+    NSData *safe=pageMetadata(fixtureJSON(envelope),1);
+    assert(safe && ![string(safe.bytes,safe.length) containsString:@"sensitive-canary"]);
+    NSDictionary *catalog=[NSJSONSerialization JSONObjectWithData:safe options:0 error:nil];
+    NSDictionary *row=[catalog[@"projects"] firstObject];
+    assert([catalog[@"more"] boolValue] && [row[@"name"] isEqual:@"shop"]);
+    assert(([row[@"hosts"] isEqual:@[@"shop.pages.dev",@"shop.example.net"]]));
+    assert([row[@"functions"] intValue]==1 && [row[@"script"] isEqual:@"shop-production"]);
+    assert([row[@"production"][@"branch"] isEqual:@"main"] && [row[@"production"][@"at"] integerValue]==1798459200);
+    assert([row[@"latest"][@"status"] isEqual:@"failure"] && [row[@"latest"][@"environment"] isEqual:@"preview"]);
+    assert(pageMetadata(fixtureJSON(@{@"success":@YES,@"result":project}),0));
+    assert(!pageMetadata(fixtureJSON(envelope),2) && !pageMetadata(fixtureJSON(envelope),0));
+    assert(!pageMetadata(fixtureJSON(@{@"success":@NO,@"result":@[project]}),1));
+    assert(!pageMetadata(fixtureJSON(@{@"success":@YES,@"result":@[@{@"name":@"../escaped"}]}),1));
+    assert(!pageHost(@"localhost") && !pageHost(@"a.-test.io") && !pageHost(@"a.co:80") && !pageHost(@"https://a.co"));
+    assert(!pageProjectName(@"api?token") && !pageProjectName(@"-test") && pageProjectName(@"shop-123"));
+}
+
 static void testPlanDetection(void) {
     NSDictionary *empty=@{@"success":@YES,@"result":@[]};
     assert([projectPlan(empty,200)[@"kind"] isEqual:@1]);
@@ -296,7 +327,7 @@ static void testReleaseNotes(void) {
 }
 
 static NSEvent *sliderMouse(WindowSlider *slider,NSEventType type,CGFloat step,CGFloat y) {
-    NSPoint point=[slider convertPoint:NSMakePoint(21+78.5*step,y) toView:nil];
+    NSPoint point=[slider convertPoint:NSMakePoint(16+36*step,y) toView:nil];
     return [NSEvent mouseEventWithType:type location:point modifierFlags:0 timestamp:0
         windowNumber:panel.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
 }
@@ -308,7 +339,7 @@ static void testWindowSizing(void) {
     assert(magneticPosition(2.88,&locked)==3 && locked==3);
     assert(magneticPosition(2.81,&locked)==3);
     assert(magneticPosition(2.5,&locked)==2.5 && locked<0);
-    assert(magneticPosition(-1,&locked)==0 && magneticPosition(5,&locked)==4);
+    assert(magneticPosition(-1,&locked)==0 && magneticPosition(10,&locked)==9);
     cloudy_window_size(140);
     assert(scaleFor(NSMakeRect(0,0,370,594))*400<=358);
     cloudy_window_size(101);
@@ -322,8 +353,8 @@ static void testWindowSizing(void) {
     assert(cloudy_event()==93);
     cloudy_finish();
     cloudy_show();
-    for(int i=0;i<5;i++) {
-        int percent=60+i*20;
+    for(int i=0;i<10;i++) {
+        int percent=60+i*10;
         cloudy_window_size(percent);
         cloudy_begin(589,0);
         cloudy_resize_row(percent,1,93,100,266);
@@ -339,7 +370,7 @@ static void testWindowSizing(void) {
         assert(NSContainsRect(availableFrame(),panel.frame));
         assert(NSWidth(root.frame)==floor(400*fit) && NSHeight(root.frame)==ceil(589*fit));
         NSRect before=panel.frame;
-        int next=(i+1)%5;
+        int next=(i+1)%10;
         [NSApp postEvent:sliderMouse(slider,NSEventTypeLeftMouseUp,next,40) atStart:YES];
         [NSApp postEvent:sliderMouse(slider,NSEventTypeLeftMouseDragged,next+.1,17) atStart:YES];
         [slider mouseDown:sliderMouse(slider,NSEventTypeLeftMouseDown,i,17)];
@@ -349,7 +380,7 @@ static void testWindowSizing(void) {
             [slider accessibilityPerformDecrement];assert(cloudy_event()==100+i);
             [slider accessibilityPerformIncrement];assert(cloudy_event()==100+next);
         }
-        int key=next==4?123:124;
+        int key=next==9?123:124;
         NSEvent *arrow=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
             timestamp:0 windowNumber:panel.windowNumber context:nil characters:@"" charactersIgnoringModifiers:@""
             isARepeat:NO keyCode:key];
@@ -360,12 +391,38 @@ static void testWindowSizing(void) {
         assert(cloudy_event()==100+next);
         printf("Resize %d%%: %.0f x %.0f, drag and step passed.\n",percent,NSWidth(panel.frame),NSHeight(panel.frame));
         cloudy_begin(400,1);
+        cloudy_art(0,0,400,90,3);
+        cloudy_label("Requests",8,22,12,100,12,1,0,0);
         double values[]={0,80,20};
         cloudy_plot(values,3,18,100,364,79,0,900);
         cloudy_finish();
         [panel displayIfNeeded];
+        [root updateLayer];
         CloudPlot *plot=(CloudPlot *)root.subviews.lastObject;
         assert(plot.peak==80 && plot.hover==-1 && root.layer.contents);
+        // Verify lazy accessibility readout materialization and BGRA orange chart pixels.
+        BOOL foundLabel=NO;
+        for(id child in root.accessibilityChildren)
+            if([[child accessibilityLabel] isEqual:@"Requests"])foundLabel=YES;
+        assert(foundLabel);
+        {
+            IOSurfaceRef surf=(__bridge IOSurfaceRef)root.layer.contents;
+            IOSurfaceLock(surf,kIOSurfaceLockReadOnly,NULL);
+            const uint8_t *px=IOSurfaceGetBaseAddress(surf);
+            size_t bpr=IOSurfaceGetBytesPerRow(surf), sw=IOSurfaceGetWidth(surf), sh=IOSurfaceGetHeight(surf);
+            int orange=0;
+            for(size_t ry=sh/4;ry<sh/2;ry++)for(size_t rx=0;rx<sw;rx++){
+                const uint8_t *p=px+ry*bpr+rx*4; // BGRA
+                if(p[2]>220 && p[1]>60 && p[1]<140 && p[0]<60)orange++;
+            }
+            IOSurfaceUnlock(surf,kIOSurfaceLockReadOnly,NULL);
+            assert(orange>20);
+        }
+        assert(skyImage && fabs(CGImageGetWidth(skyImage)-NSWidth(root.frame)*panel.backingScaleFactor)<=1);
+        CGImageRef header=CGImageRetain(skyImage);
+        [root updateLayer];
+        assert(skyImage==header);
+        CGImageRelease(header);
         NSPoint middle=[plot pointAt:1];
         assert(NSEqualPoints(middle,NSMakePoint(182,5)));
         NSEvent *hover=[NSEvent mouseEventWithType:NSEventTypeMouseMoved
@@ -388,13 +445,83 @@ static void testWindowSizing(void) {
     cloudy_begin(533,0);
     assert(viewport.contentView.bounds.origin.y==0);
     dismissPanel();
+    assert(!skyImage && !badgeImage && !chartStrokeBuf && !menuPool.count && !plotPool.count && !switchPool.count);
+}
+
+static NSEvent *scrollMouse(NSView *view,NSEventType type,NSPoint point) {
+    return [NSEvent mouseEventWithType:type location:[view convertPoint:point toView:nil]
+        modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:panel.windowNumber
+        context:nil eventNumber:0 clickCount:1 pressure:1];
+}
+
+static void testScrollbars(void) {
+    cloudy_window_size(100);
+    cloudy_viewport(360);
+    cloudy_begin(900,6);
+    const char *rows="[{\"name\":\"Work\",\"meta\":\"Free\",\"index\":0},{\"name\":\"Personal\",\"meta\":\"Pro\",\"index\":1},"
+                     "{\"name\":\"Studio\",\"meta\":\"Pro\",\"index\":2},{\"name\":\"Tools\",\"meta\":\"Free\",\"index\":3}]";
+    cloudy_directory(rows,strlen(rows),80,110);
+    CloudScrollView *directory=(CloudScrollView *)root.subviews.lastObject;
+    cloudy_finish();cloudy_show();
+    [panel displayIfNeeded];
+    NSRect window=panel.frame, canvas=root.frame;
+    for(CloudScrollView *scroll in @[viewport,directory]){
+        BOOL outer=scroll==viewport;
+        CloudThumb *thumb=scroll.thumb;
+        assert(thumb && !scroll.hasVerticalScroller && NSWidth(scroll.contentView.frame)==NSWidth(scroll.bounds));
+        assert(NSWidth(thumb.frame)==14 && NSHeight(thumb.frame)==(outer?131:49));
+        assert(NSMaxX(thumb.frame)==NSWidth(scroll.bounds) && NSMinY(thumb.frame)==(outer?16:6));
+        NSRect hit=[thumb convertRect:thumb.bounds toView:viewport];
+        assert(NSContainsRect(viewport.bounds,hit));
+        if(!outer)assert(!NSIntersectsRect(hit,viewport.thumb.frame));
+        NSPoint center=[viewport convertPoint:NSMakePoint(NSMidX(hit),NSMidY(hit)) toView:viewport.superview];
+        assert([viewport hitTest:center]==thumb);
+        scroll.scrollerStyle=NSScrollerStyleLegacy;
+        assert(thumb.bar.opacity==1 && NSWidth(thumb.bar.frame)==3);
+        assert(NSMaxX(thumb.bar.frame)==9 && NSWidth(scroll.contentView.frame)==NSWidth(scroll.bounds));
+        scroll.scrollerStyle=NSScrollerStyleOverlay;
+        assert(thumb.bar.opacity==0);
+        NSPoint grab=NSMakePoint(NSMidX(thumb.frame),NSMinY(thumb.frame)+8);
+        NSEvent *press=scrollMouse(scroll,NSEventTypeLeftMouseDown,grab);
+        [thumb mouseEntered:press];
+        assert(thumb.bar.opacity==1 && NSWidth(thumb.bar.frame)==5 && NSMaxX(thumb.bar.frame)==9);
+        [panel sendEvent:press];
+        [thumb mouseExited:press];
+        assert(NSWidth(thumb.bar.frame)==5);
+        grab.y=NSHeight(scroll.bounds);
+        [panel sendEvent:scrollMouse(scroll,NSEventTypeLeftMouseDragged,grab)];
+        assert([thumb.accessibilityValue doubleValue]==1 && NSMaxY(thumb.frame)==NSHeight(scroll.bounds)-(outer?16:6));
+        assert(NSMinY((outer?directory:viewport).contentView.bounds)==0);
+        grab.y=-10;
+        [panel sendEvent:scrollMouse(scroll,NSEventTypeLeftMouseDragged,grab)];
+        [panel sendEvent:scrollMouse(scroll,NSEventTypeLeftMouseUp,grab)];
+        assert([thumb.accessibilityValue doubleValue]==0 && NSWidth(thumb.bar.frame)==3);
+        assert([thumb.bar animationForKey:@"fade"] && [scroll accessibilityVerticalScrollBar]==thumb);
+        [thumb setAccessibilityValue:@.5];
+        assert(fabs([thumb.accessibilityValue doubleValue]-.5)<.001);
+        [thumb setAccessibilityValue:@0];
+        CGFloat start=NSMinY(thumb.frame);
+        CGEventRef wheel=CGEventCreateScrollWheelEvent(NULL,kCGScrollEventUnitPixel,1,-36);
+        [scroll scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+        CFRelease(wheel);
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.1]];
+        assert(NSMinY(scroll.contentView.bounds)>0 && NSMinY(thumb.frame)>start);
+        assert(NSMinY((outer?directory:viewport).contentView.bounds)==0);
+        [thumb setAccessibilityValue:@0];
+        assert(NSEqualRects(window,panel.frame) && NSEqualRects(canvas,root.frame));
+    }
+    cloudy_begin(360,1);cloudy_finish();
+    assert(!viewport.thumb && !viewport.hasVerticalScroller && NSEqualRects(window,panel.frame));
+    dismissPanel();
 }
 
 static void testGeneralControls(void) {
     cloudy_begin(533,0);
-    cloudy_settings_tabs(0,89);
-    SettingsTab *tab=(SettingsTab *)root.subviews.lastObject;
-    assert(tab.cloudflare && !tab.chosen);
+    const char *tabs="General|Cloudflare accounts";
+    cloudy_segment(tabs,strlen(tabs),22,67,356,0,89);
+    CloudSegments *tab=(CloudSegments *)root.subviews.lastObject;
+    assert(tab.segmentCount==2 && tab.selectedSegment==0 && [tab.accessibilityLabel isEqual:@"Settings"]);
+    tab.selectedSegment=1;
     [tab sendAction:tab.action to:tab.target];
     assert(cloudy_event()==90);
     const char *names="System|Light|Dark";
@@ -406,8 +533,22 @@ static void testGeneralControls(void) {
         [appearance sendAction:appearance.action to:appearance.target];
         assert(cloudy_event()==85+i);
     }
+    cloudy_begin(533,0);
+    cloudy_select(names,strlen(names),208,168,172,1,85);
+    assert(root.subviews.lastObject==appearance && [appearance.title isEqual:@"Light"] && NSMinY(appearance.frame)==168);
+    const char *workers="Icon only|Worker requests",*pages="Icon only|Page views|Function requests";
+    cloudy_select(workers,strlen(workers),208,212,172,1,50);
+    cloudy_begin(533,0);
+    cloudy_select(pages,strlen(pages),208,212,172,2,50);
+    NSPopUpButton *menu=(NSPopUpButton *)root.subviews.lastObject;
+    assert([menu.title isEqual:@"Function requests"] && [menu.itemTitles[1] isEqual:@"Page views"]);
+    [menu sendAction:menu.action to:menu.target];
+    assert(cloudy_event()==52);
+    cloudy_begin(533,0);
+    cloudy_select(workers,strlen(workers),208,212,172,1,50);
+    assert([[(NSPopUpButton *)root.subviews.lastObject title] isEqual:@"Worker requests"]);
     for(int active=0;active<2;active++){
-        cloudy_toggle(365,active,80);
+        cloudy_toggle("Build status",12,365,active,80);
         NSSwitch *toggle=(NSSwitch *)root.subviews.lastObject;
         assert(toggle.state==active && NSMaxY(toggle.frame)<431);
         [toggle sendAction:toggle.action to:toggle.target];
@@ -480,7 +621,17 @@ static void testTokenGuide(void) {
     assert(fabs(NSMidY(resource.frame)-NSMidY(choice.frame))<2);
     assert([choice.stringValue sizeWithAttributes:@{NSFontAttributeName:choice.font}].width<=NSWidth(choice.frame));
     assert([choice.accessibilityLabel containsString:@"Workers, Metadata Read selected"]);
-    assert(labels[@"Account Analytics"] && labels[@"Billing"]);
+    assert(labels[@"Account Analytics"] && labels[@"Billing"] && labels[@"Optional · Pages"]);
+    NSTextField *pages=labels[@"Cloudflare Pages"];
+    assert(pages && [pages.stringValue sizeWithAttributes:@{NSFontAttributeName:pages.font}].width<=NSWidth(pages.frame));
+    BOOL readSelected=NO,editOff=NO;
+    for(NSView *view in guide.contentView.subviews) {
+        if(![view isKindOfClass:NSTextField.class] || fabs(NSMidY(view.frame)-NSMidY(pages.frame))>=2)continue;
+        NSTextField *label=(NSTextField *)view;
+        if([label.stringValue isEqual:@"Read"])readSelected=[label.accessibilityLabel containsString:@"Cloudflare Pages, Read selected"];
+        if([label.stringValue isEqual:@"Edit"])editOff=[label.accessibilityLabel isEqual:@"Edit unchecked"];
+    }
+    assert(readSelected && editOff);
 }
 
 static void testStartupGuide(void) {
@@ -593,6 +744,42 @@ static void testDarkRefreshLayer(void) {
     cloudy_appearance(0);
 }
 
+static CloudSegments *renderSegments(int code,int selection) {
+    const char *options=code==89?"General|Cloudflare accounts":"Workers|Pages|Both";
+    cloudy_begin(170,code==89?0:selection==1?12:13);
+    cloudy_segment(options,strlen(options),22,56,356,selection,code);
+    cloudy_finish();
+    return (CloudSegments *)root.subviews.lastObject;
+}
+
+static void testSegmentSlide(int code,int destination,int reverse) {
+    CloudSegments *control=renderSegments(code,0);
+    assert(control.selectedSegment==0 && !control.sliding);
+    assert(glyph(@"bolt") && glyph(@"window") && glyph(@"layers") && glyph(@"chart-bar-trend-up") && glyph(@"cloudflare") && glyph(@"cloudflareworkers"));
+    cloudy_show();
+    control.selectedSegment=destination;
+    [control sendAction:control.action to:control.target];
+    assert(cloudy_event()==code+destination && previousSegment==0);
+    assert(renderSegments(code,destination)==control && control.selectedSegment==destination);
+    if(motion()){
+        assert(control.sliding);
+        NSDate *limit=[NSDate dateWithTimeIntervalSinceNow:0.5];
+        while(control.sliding && control.position<0.1 && limit.timeIntervalSinceNow>0)
+            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
+        assert(control.position>0 && control.position<destination);
+        CGFloat mid=control.position;
+        assert(renderSegments(code,destination)==control && control.sliding && control.position==mid);
+        control.selectedSegment=reverse;
+        [control sendAction:control.action to:control.target];
+        assert(cloudy_event()==code+reverse && previousSegment==mid);
+        assert(renderSegments(code,reverse)==control && control.sliding);
+        assert(fabs(control.position-mid)<.001);
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.4]];
+        assert(!control.sliding && control.selectedSegment==reverse && fabs(control.position-reverse)<.001);
+    }else assert(!control.sliding);
+    dismissPanel();
+}
+
 static void testRefreshShortcut(void) {
     cloudy_begin(380,1);
     cloudy_symbol("refresh",7,"Refresh",7,321,15,17,0,2);
@@ -611,6 +798,29 @@ static void testRefreshShortcut(void) {
     dismissPanel();
 }
 
+static void testPanelPlacement(void) {
+    NSRect screen=NSMakeRect(0,56,2560,1354);
+    NSSize size=NSMakeSize(400,769);
+    // Right after launch NSStatusItem.button.window exists at (0, 0, w, 0) or (0, -30, w, 30).
+    // Never anchor to the top-left corner; fall back to top-right until placed in the menu bar.
+    NSRect unplaced=panelFrameFor(screen,NSMakeRect(0,0,34,0),YES,NSZeroRect,NO,size);
+    assert(unplaced.origin.x==2154 && NSMaxY(unplaced)==1404);
+    NSRect moving=panelFrameFor(screen,NSMakeRect(0,-30,34,30),YES,NSZeroRect,NO,size);
+    assert(moving.origin.x==2154 && NSMaxY(moving)==1404);
+    // Once WindowServer places the status item in the menu bar, center directly underneath it.
+    NSRect placed=panelFrameFor(screen,NSMakeRect(1683,1410,34,30),YES,NSZeroRect,NO,size);
+    assert(placed.origin.x==1500 && NSMaxY(placed)==1404);
+    // Secondary display to the left of main screen (negative X coordinates).
+    NSRect leftScreen=NSMakeRect(-1920,0,1920,1055);
+    NSRect leftPlaced=panelFrameFor(leftScreen,NSMakeRect(-500,1055,34,25),YES,NSZeroRect,NO,size);
+    assert(leftPlaced.origin.x==-683 && NSMaxY(leftPlaced)==1049);
+    NSRect leftClamped=panelFrameFor(leftScreen,NSMakeRect(-200,1055,34,25),YES,NSZeroRect,NO,size);
+    assert(leftClamped.origin.x==-406 && NSMaxY(leftClamped)==1049);
+    // Visible panel stays anchored when the status item width changes.
+    NSRect steady=panelFrameFor(screen,NSMakeRect(1620,1410,96,30),YES,placed,YES,size);
+    assert(steady.origin.x==1500 && NSMaxY(steady)==1404);
+}
+
 int main(void) { @autoreleasepool {
     // The test binary has its own defaults domain. Never replace an existing profile.
     keyService=[@"app.cloudy.tests." stringByAppendingString:NSUUID.UUID.UUIDString];
@@ -620,12 +830,14 @@ int main(void) { @autoreleasepool {
     assert(capturing);
     testGeneralControls();
     testEpochAndDirectory();
+    testPageMetadata();
     testPlanDetection();
     testEmptyCatalog();
     testTokenGuide();
     testStartupGuide();
     testUpdates();
     testReleaseNotes();
+    testPanelPlacement();
     assert(syncAnimation(NO).animations.count==2 && fabs(syncAnimation(NO).duration-1.2)<0.001);
     assert(syncAnimation(YES).animations.count==3 && syncAnimation(YES).duration==syncAnimation(NO).duration);
     cloudy_begin(380,1);
@@ -643,7 +855,10 @@ int main(void) { @autoreleasepool {
     cloudy_begin(500,1);assert(!search && !root.subviews.count);
     capturing=NO;
     testWindowSizing();
+    testScrollbars();
     testSettingsFocus();
+    testSegmentSlide(130,2,1);
+    testSegmentSlide(89,1,0);
     testRefreshShortcut();
     testDarkRefreshLayer();
     cloudy_appearance(2);assert([NSApp.appearance.name isEqual:NSAppearanceNameDarkAqua]);

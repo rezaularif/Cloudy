@@ -177,10 +177,13 @@
 
 void cloudy_directory(const void *p,size_t n,int y,int height) { @autoreleasepool {
     NSArray *rows=array([NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:p length:n] options:0 error:nil]);
-    CGFloat inset=width<400?7:15, w=width-2*inset, h=width<400?49:55;
-    NSScrollView *scroll=[[NSScrollView alloc] initWithFrame:NSMakeRect(inset,y,w,height)];
-    scroll.drawsBackground=NO;scroll.hasVerticalScroller=YES;scroll.scrollerStyle=NSScrollerStyleOverlay;
-    scroll.autohidesScrollers=YES;
+    CGFloat inset=width<400?7:15, h=width<400?49:55;
+    // Extend the clip view into the trailing margin without moving the rows.
+    // On short displays the outer panel may have its own thumb in that margin.
+    CGFloat scale=NSWidth(root.frame)/width;
+    CGFloat outer=NSHeight(root.frame)>panelSize.height?ceil(scrollHitWidth/scale):0;
+    CGFloat w=width-2*inset-outer;
+    CloudScrollView *scroll=[[CloudScrollView alloc] initWithFrame:NSMakeRect(inset,y,w+inset,height)];
     NSMutableArray<NSNumber *> *tops=[NSMutableArray arrayWithCapacity:rows.count];
     NSMutableArray<NSDictionary *> *headings=[NSMutableArray new];
     CGFloat top=0;

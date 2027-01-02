@@ -33,7 +33,22 @@ static NSString *sampleID(NSInteger i){return [NSString stringWithFormat:@"%032l
         }
         NSDictionary *post=[NSJSONSerialization JSONObjectWithData:body options:0 error:nil];
         NSString *query=post[@"query"];
-        if([self.request.URL.path hasSuffix:@"/analytics/sql"]){
+        if([query containsString:@"query CloudyPages"]){
+            assert([query containsString:identifier]);
+            BOOL web=[query containsString:@"rumPageloadEventsAdaptiveGroups"];
+            NSString *name=[NSString stringWithFormat:@"project%ld",(long)index];
+            NSString *key=web?[name stringByAppendingString:@".pages.dev"]:[name stringByAppendingString:@"-production"];
+            assert([query containsString:key]);
+            BOOL detail=![query containsString:@"key: "];
+            NSDictionary *sum=web?@{@"visits":@7}:@{@"requests":@13,@"errors":@1,@"subrequests":@5};
+            NSDictionary *slot=@{@"slot":@"2026-12-28T12:00:00Z"};
+            NSDictionary *row=@{@"dimensions":detail?slot:@{@"key":key},@"count":@20,@"sum":sum};
+            NSDictionary *chart=@{@"dimensions":slot,@"count":@20};
+            NSDictionary *data=@{@"traffic":@[row],@"trend":@[chart],@"previous":@[@{@"count":@10,@"sum":sum}]};
+            payload=@{@"data":@{@"viewer":@{@"accounts":@[data]}}};
+            if((failing==-3 && web) || (failing==-4 && !web))status=403;
+            if(index==1 && [query containsString:@"previous:"])payload=@{@"errors":@[@{@"message":@"older than retention"}]};
+        }else if([self.request.URL.path hasSuffix:@"/analytics/sql"]){
             assert([self.request.URL.path containsString:identifier]);
             assert([query containsString:@"scriptName = $worker"] && [post[@"params"][@"worker"] isEqual:@"api-gateway"]);
             BOOL series=[query containsString:@"toStartOfInterval"];
@@ -75,7 +90,23 @@ static NSString *sampleID(NSInteger i){return [NSString stringWithFormat:@"%032l
     }else{
         NSString *path=self.request.URL.path;
         assert([path containsString:identifier]);
-        if([path hasSuffix:@"/workers/scripts"]){
+        if([path containsString:@"/pages/projects"]){
+            BOOL list=[path hasSuffix:@"/pages/projects"];
+            BOOL second=[self.request.URL.query hasPrefix:@"page=2&"];
+            NSInteger pages=index==1?2:1;
+            NSString *name=[NSString stringWithFormat:@"project%ld",(long)index];
+            if(!list)assert([path.lastPathComponent isEqual:name]);
+            else assert([self.request.URL.query hasSuffix:@"per_page=10"]);
+            NSDictionary *deployment=@{@"environment":@"production",@"uses_functions":@YES,
+                @"latest_stage":@{@"status":@"success",@"name":@"deploy",@"ended_on":@"2026-12-28T12:00:00Z"}};
+            NSDictionary *project=@{@"name":name,@"subdomain":[name stringByAppendingString:@".pages.dev"],
+                @"canonical_deployment":deployment,@"latest_deployment":deployment,
+                @"production_script_name":[name stringByAppendingString:@"-production"]};
+            if(second)project=@{@"name":@"static-site",@"uses_functions":@NO,@"subdomain":@"static-site.pages.dev"};
+            id result=list?@[project]:project;
+            payload=@{@"success":@YES,@"result":result,@"result_info":@{@"page":second?@2:@1,@"total_pages":@(pages)}};
+            if(index==failing || failing==-1)status=403;
+        }else if([path hasSuffix:@"/workers/scripts"]){
             NSMutableArray *scripts=[NSMutableArray new];
             for(NSInteger j=0;j<sampleWorkers(index);j++){
                 NSString *name=j?[NSString stringWithFormat:@"edge-worker-%ld",(long)j]:@"api-gateway";
@@ -212,7 +243,18 @@ void cloudy_fixture(int step) { @autoreleasepool {
     }else if(step==26){
         dismissPanel();
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.15]];
-    }else if(step>=30 && step<36){
+    }else if(step==27){failing=-3;}
+    else if(step==28){failing=-4;}
+    else if(step>=40 && step<=44){
+        NSInteger tag=step<43?130:89;
+        CloudSegments *control=nil;
+        for(NSView *v in root.subviews)
+            if([v isKindOfClass:CloudSegments.class] && v.tag==tag)control=(CloudSegments *)v;
+        assert(control && control.enabled);
+        control.selectedSegment=step<43?step-40:step-43;
+        assert([control sendAction:control.action to:control.target]);
+    }
+    else if(step>=30 && step<36){
         NSInteger tag=120+step-30;
         NSButton *tile=nil;
         for(NSView *v in root.subviews)if([v isKindOfClass:CloudButton.class] && v.tag==tag)tile=(NSButton *)v;
@@ -224,7 +266,39 @@ void cloudy_expect(int ok,const void *p,size_t n) { @autoreleasepool {
     if(!ok){fprintf(stderr,"Stress test failed: %s\n",string(p,n).UTF8String);abort();}
 }}
 
+// Check native coordinates, including the panel anchor and document scaling.
+// The test deliberately reverses the highlight before it reaches its target.
+void cloudy_check_tab(int code,int index,int first) { @autoreleasepool {
+    static NSRect windowFrame,tabFrame;
+    static int checks;
+    // Allow the user to work in another app during the geometry test.
+    if(!panel.visible){assert(first && !checks);cloudy_show();panel.delegate=nil;}
+    [panel displayIfNeeded];[CATransaction flush];
+    CloudSegments *control=nil;
+    for(NSView *v in root.subviews)
+        if([v isKindOfClass:CloudSegments.class] && v.tag==code)control=(CloudSegments *)v;
+    assert(control && control.enabled && control.selectedSegment==index);
+    assert(darkAppearance(root.effectiveAppearance)==[NSProcessInfo.processInfo.arguments containsObject:@"--dark"]);
+    if(first){
+        windowFrame=panel.frame;
+        tabFrame=[panel convertRectToScreen:[control convertRect:control.bounds toView:nil]];
+    }
+    for(int i=0;i<3;i++){
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.008]];
+        NSRect tab=[panel convertRectToScreen:[control convertRect:control.bounds toView:nil]];
+        if(!NSEqualRects(windowFrame,panel.frame) || !NSEqualRects(tab,tabFrame)){
+            fprintf(stderr,"Tab %d/%d moved: panel %s -> %s, control %s -> %s\n",code,index,
+                NSStringFromRect(windowFrame).UTF8String,NSStringFromRect(panel.frame).UTF8String,
+                NSStringFromRect(tabFrame).UTF8String,NSStringFromRect(tab).UTF8String);
+            abort();
+        }
+        assert(control.window==panel && panel.visible && root.layer.contents);
+        checks++;
+    }
+    if(!first && code==130 && index==0)printf("Tab %d, %.0f × %.0f, %d samples checked\n",code,NSWidth(windowFrame),NSHeight(windowFrame),checks);
+}}
 int cloudy_live(void){
+    if([NSProcessInfo.processInfo.arguments containsObject:@"--tabs"])return 3;
     if([NSProcessInfo.processInfo.arguments containsObject:@"--worker-windows"])return 2;
     return [NSProcessInfo.processInfo.arguments containsObject:@"--windows"];
 }

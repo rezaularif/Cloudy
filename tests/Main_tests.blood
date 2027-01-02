@@ -92,8 +92,8 @@ test "legacy profiles preserve settings and never opt in automatically" {
 
 test "window sizes survive a restart without changing the account" {
     let p = Profile { account: "0123456789abcdef0123456789abcdef", appearance: 2, refresh: 3 }
-    for i in 0..5 {
-        p.window_percent = 60 + i.to_i32() * 20
+    for i in 0..10 {
+        p.window_percent = 60 + i.to_i32() * 10
         let saved = std.json.decode<Profile>(std.json.encode(p))?
         assert valid_profile(saved) && saved.window_percent == p.window_percent
         assert saved.appearance == 2 && saved.refresh == 3 && saved.account == p.account
@@ -151,17 +151,18 @@ test "Worker search, error order and returning snapshot" {
     assert a.page == .Details && a.cache.workers.len() == 5 && a.cache.now == 1798460400
 }
 
-test "release notes ignore blank lines and show up to four changes" {
+test "release notes ignore blank lines and show up to ten lines with sections" {
     let a = App { page: .Overview }
     a.changelog = release_lines(" \n\r\n ")
     assert note_space(a, 400) == 0
     a.changelog = release_lines(" One change. ")
     assert a.changelog.len() == 1 && a.changelog[0] == "One change."
     let short = note_space(a, 400)
-    a.changelog = release_lines("A\r\n B \n\nC\nD\nE")
-    assert a.changelog.len() == 4 && a.changelog[1] == "B" && a.changelog[3] == "D"
-    assert note_space(a, 400) == short + 3 * 19
-    assert note_space(a, 240) == 123
+    a.changelog = release_lines("New:\r\n A \n\nB\nFixes:\nC\nD\nE\nF\nG\nH\nI")
+    assert a.changelog.len() == 10 && a.changelog[0] == "New:" && a.changelog[1] == "A" && a.changelog[9] == "H"
+    assert release_heading(a.changelog[0]) && !release_heading(a.changelog[1]) && release_heading(a.changelog[3])
+    assert note_space(a, 400) == short + 9 * 19 + 6
+    assert note_space(a, 240) == 230
 }
 
 test "a staged update is available from the dashboard and disconnected setup" {

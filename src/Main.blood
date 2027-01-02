@@ -1,18 +1,23 @@
 namespace cloudy
 
 @derive(Copy, Eq)
-enum Page { Connect, Overview, Details, Confirm, All, History, Picker }
+enum Page { Connect, Overview, Details, Confirm, All, History, Picker, Pages, Projects, Project }
 
 struct AccountState {
     plan: Plan = Plan {}
     level: i32 = 0
     count: u64 = 0
     issue: str = ""
+    pages_checked: bool = false
+    projects: u64 = 0
+    pages_issue: bool = false
     detecting: bool = false
     locked: bool = false
 }
 
 struct App {
+    pages: PagesState = PagesState {}
+    dashboard_range: i32 = ONE_DAY
     metric: u64 = 0
     metric_changed: bool = false
     sql_ready: bool = false
@@ -65,15 +70,16 @@ fn cadence(index: i32) -> i32 {
 }
 
 fn opening_worker(a: App) -> bool {
-    a.busy && (a.page == .Overview || a.page == .All) && !a.pending.worker.is_empty()
+    a.busy && !reading_pages(a) && (a.page == .Overview || a.page == .All) && !a.pending.worker.is_empty()
 }
 
 fn loading_activity(a: App) -> bool {
-    a.busy && a.snapshot.now > 0 && (opening_worker(a) ||
+    a.busy && !reading_pages(a) && a.snapshot.now > 0 && (opening_worker(a) ||
         ((a.page == .Overview || a.page == .Details) && a.pending.range != a.snapshot.range))
 }
 
 fn displayed_range(a: App) -> i32 {
+    if both_products(a) && a.page == .Overview && !opening_worker(a) { return a.dashboard_range }
     if loading_activity(a) { a.pending.range } else { a.snapshot.range }
 }
 
@@ -96,6 +102,7 @@ priv fn fetch(mut a: App, range: i32, worker: str, now: i64) needs { Mac } {
         Mac.worker_queries(a.profile.accounts[a.owner].id, worker_sql(worker, now, range, false), worker_sql(worker, now, range, true))
     }
     let connecting = a.page == .Connect && !a.background
+    if worker.is_empty() && !connecting { a.dashboard_range = range }
     a.pending = Query { profile: Profile {}, now, range, worker: worker.clone() }
     a.busy = true
     a.error = ""
@@ -122,8 +129,14 @@ priv fn fetch(mut a: App, range: i32, worker: str, now: i64) needs { Mac } {
 }
 
 fn reload(mut a: App, now: i64) needs { Mac } {
+    if a.profile.dashboard == 1 {
+        let range = a.dashboard_range
+        let manual = a.recheck
+        fetch_pages(mut a, range, now, manual)
+        return
+    }
     let worker = a.snapshot.worker.clone()
-    let range = a.snapshot.range
+    let range = if both_products(a) && worker.is_empty() { a.dashboard_range } else { a.snapshot.range }
     fetch(mut a, range, worker, now)
 }
 
@@ -171,23 +184,35 @@ fn groups(s: Snapshot, tab: i32) -> view Vec<Category> from { s } {
 }
 
 fn worker_indices(a: App) -> Vec<u64> {
-    let result: Vec<u64> = []
+    let n = a.snapshot.workers.len()
     let query = std.text.ascii_lower_str(a.filter.trim())
-    let matches: Vec<bool> = []
-    if !query.is_empty() && multiple(a) {
-        for c in a.profile.accounts { matches.push(std.text.ascii_lower_str(c.name).contains(query)) }
+    let result = Vec.with_capacity<u64>(if query.is_empty() { n } else { std.num.min<u64>(n, 64) })
+    if query.is_empty() {
+        for i in 0..n { result.push(i) }
+    } else {
+        let matches: Vec<bool> = []
+        let any_owner = false
+        if multiple(a) {
+            for c in a.profile.accounts {
+                let hit = std.text.ascii_lower_str(c.name).contains(query)
+                matches.push(hit)
+                if hit { any_owner = true }
+            }
+        }
+        for i in 0..n {
+            let w = a.snapshot.workers[i]
+            if (any_owner && matches[w.owner]) || std.text.ascii_lower_str(w.name).contains(query) { result.push(i) }
+        }
     }
-    for i in 0..a.snapshot.workers.len() {
-        let w = a.snapshot.workers[i]
-        if query.is_empty() || (!matches.is_empty() && matches[w.owner]) ||
-            std.text.ascii_lower_str(w.name).contains(query) { result.push(i) }
-    }
-    if a.by_error {
+    if a.by_error && result.len() > 1 {
+        let rates = Vec.with_capacity<f64>(n)
+        for i in 0..n {
+            let st = a.snapshot.workers[i].stats
+            rates.push(st.errors / std.num.max(1.0, st.requests))
+        }
         result.sort_by { x, y =>
-            let left = a.snapshot.workers[x].stats
-            let right = a.snapshot.workers[y].stats
-            let l = left.errors / std.num.max(1.0, left.requests)
-            let r = right.errors / std.num.max(1.0, right.requests)
+            let l = rates[x]
+            let r = rates[y]
             if l > r { .Less } else if l < r { .Greater } else { x.cmp(y) }
         }
     }
@@ -199,7 +224,7 @@ fn accept(mut a: App, move snapshot: Snapshot) {
     let return_to_list = a.page == .Details && a.from_list && !a.snapshot.worker.is_empty() && snapshot.worker.is_empty()
     if !snapshot.detailed || a.snapshot.worker != snapshot.worker { a.tab = 0 }
     if a.group_offset >= groups(snapshot, a.tab).len() { a.group_offset = 0 }
-    let preserve = (a.page == .History || a.page == .All || a.page == .Picker) && snapshot.worker.is_empty() && a.snapshot.worker.is_empty()
+    let preserve = (a.page == .History || a.page == .All || a.page == .Picker || pages_screen(a)) && snapshot.worker.is_empty() && a.snapshot.worker.is_empty()
     if !snapshot.worker.is_empty() && a.snapshot.worker.is_empty() {
         a.cache = std.mem.replace(mut a.snapshot, snapshot)
     } else {
@@ -305,7 +330,15 @@ priv fn received(mut a: App) needs { Mac } {
         if code != 200 { data = Snapshot {} }
     }
     if !connecting {
+        let manual = a.recheck
         finish_read(mut a, i, move data, error, code == -1)
+        // One generation of account reads at a time keeps the four-account
+        // limit and the native Keychain routes shared by both products.
+        if !a.busy && both_products(a) && a.pending.worker.is_empty() {
+            let range = a.pending.range
+            let started = a.pending.now
+            fetch_pages(mut a, range, started, manual)
+        }
         return
     }
     a.busy = false
@@ -327,13 +360,19 @@ priv fn received(mut a: App) needs { Mac } {
     a.accounts[i].count = data.workers.len()
     monitor_accounts(a)
     Mac.schedule(cadence(a.profile.refresh))
-    a.page = .Overview
-    if multiple(a) { reload(mut a, a.pending.now) }
-    else { accept(mut a, move data) }
+    a.page = home_page(a.profile)
+    a.dashboard_range = data.range
+    if multiple(a) || a.profile.dashboard == 1 { reload(mut a, a.pending.now) }
+    else {
+        accept(mut a, move data)
+        if both_products(a) { fetch_pages(mut a, a.dashboard_range, a.pending.now, false) }
+    }
 }
 
 priv fn save_settings(mut a: App, now: i64) needs { Mac } {
-    let change_watch = a.profile.watch != a.draft.watch || a.profile.refresh != a.draft.refresh || a.editing
+    let switch_mode = a.profile.dashboard != a.draft.dashboard
+    let show_charts = !a.profile.charts && a.draft.charts
+    let change_watch = switch_mode || a.profile.watch != a.draft.watch || a.profile.refresh != a.draft.refresh || a.editing
     a.draft.account = a.draft.accounts[0].id.clone()
     if Mac.save(std.json.encode(a.draft), 0) != 1 { a.error = "Couldn’t save settings."; return }
     a.profile = a.draft.clone()
@@ -347,14 +386,18 @@ priv fn save_settings(mut a: App, now: i64) needs { Mac } {
     a.error = ""
     a.editing = false
     a.adding = false
-    a.page = if a.snapshot.worker.is_empty() { .Overview } else { .Details }
-    if a.snapshot.now == 0 { reload(mut a, now) }
+    if switch_mode { show_dashboard(mut a, now); return }
+    a.page = if a.snapshot.worker.is_empty() { home_page(a.profile) } else { .Details }
+    if dashboard_missing(a) || (show_charts && a.profile.dashboard != 0 && a.page != .Details) {
+        reload(mut a, now)
+    }
 }
 
 // Discard interactive Keychain authorization with its originating read.
 // A later automatic refresh must always start without prompt permission.
 fn cancel_read(mut a: App) needs { Mac } {
     Mac.cancel()
+    clear_pages_read(mut a.pages)
     a.sql_ready = false
     a.snapshot.keys.pending = false
     a.busy = false
@@ -393,6 +436,8 @@ priv fn switch_scope(mut a: App, scope: u64, now: i64) needs { Mac } {
     a.offset = 0
     a.cache = Snapshot {}
     a.snapshot = Snapshot { range: a.snapshot.range }
+    a.pages = PagesState {}
+    a.error = ""
     reload(mut a, now)
 }
 
@@ -442,7 +487,7 @@ priv fn disconnect(mut a: App, now: i64) needs { Mac } {
     reset_accounts(mut a)
     monitor_accounts(a)
     Mac.schedule(cadence(a.profile.refresh))
-    a.page = .Overview
+    a.page = home_page(a.profile)
     reload(mut a, now)
 }
 
@@ -472,7 +517,7 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
         return
     }
     if code == UPDATE_EVENT || code == RESTART {
-        if code == RESTART && a.update == 1 && (a.page == .Overview || a.page == .Connect) {
+        if code == RESTART && a.update == 1 && (a.page == .Overview || a.page == .Pages || a.page == .Connect) {
             Mac.restart()
         }
         a.update = Mac.update_status()
@@ -484,12 +529,14 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
         return
     }
     if code == FILTER {
+        if a.page == .Projects { a.pages.filter = read_mac(3); a.pages.offset = 0 }
         if a.page == .All { a.filter = read_mac(3); a.offset = 0 }
         if a.page == .History { a.filter = read_mac(3); a.history_offset = 0 }
         if a.page == .Picker || a.page == .Connect { a.search = read_mac(3) }
         return
     }
     if code == RESPONSE {
+        if reading_pages(a) { receive_pages(mut a); return }
         if a.background {
             let form_error = a.error.clone()
             received(mut a)
@@ -498,7 +545,7 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
         } else { received(mut a) }
         return
     }
-    if access_needed(a) && (!combined(a) || !a.snapshot.worker.is_empty()) && (code == TICK || code == OPENED) { return }
+    if !both_products(a) && access_needed(a) && (!combined(a) || !a.snapshot.worker.is_empty()) && (code == TICK || code == OPENED) { return }
     if code == TICK && (a.page == .Connect || a.page == .Confirm) {
         if !a.busy && !a.profile.account.is_empty() && Mac.visible() == 0 {
             a.background = true
@@ -509,6 +556,17 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
         return
     }
     if a.background { cancel_read(mut a) }
+    if code >= PRODUCT && code <= PRODUCT + 2 && (a.page == .Overview || a.page == .Pages) && !opening_worker(a) {
+        let mode = code - PRODUCT
+        if mode == a.profile.dashboard { return }
+        let profile = a.profile.clone()
+        profile.dashboard = mode
+        if Mac.save(std.json.encode(profile), 0) != 1 { a.error = "Couldn’t save dashboard."; return }
+        a.profile = profile
+        if a.profile.watch { monitor_accounts(a) }
+        show_dashboard(mut a, now)
+        return
+    }
     if code == MANAGE { settings(mut a); a.account_tab = true; return }
     if code == PICKER && multiple(a) {
         // The picker is a view over the existing scope. Do not cancel its
@@ -526,7 +584,35 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
         }
         return
     }
+    if (code == NEW_PROJECT || code == WEB_SETTINGS) && combined(a) && a.page != .Project {
+        // Let the user choose the target account in Cloudflare.
+        Mac.link(if code == NEW_PROJECT { "https://dash.cloudflare.com/?to=/:account/workers-and-pages/create/pages" }
+            else { "https://dash.cloudflare.com/?to=/:account/web-analytics" })
+        return
+    }
+    if code == WEB_SETTINGS && a.page != .Project {
+        Mac.link("https://dash.cloudflare.com/${a.profile.accounts[scoped_index(a)].id}/web-analytics")
+        return
+    }
+    if code == NEW_PROJECT {
+        Mac.link("https://dash.cloudflare.com/${a.profile.accounts[scoped_index(a)].id}/workers-and-pages/create/pages")
+        return
+    }
+    if a.page == .Project && (code == OPEN_SITE || code == OPEN_DOMAIN || code == WEB_SETTINGS) {
+        let p = current_project(a)
+        if code == WEB_SETTINGS { Mac.link("https://dash.cloudflare.com/${a.profile.accounts[p.owner].id}/web-analytics") }
+        else {
+            let host: u64 = if code == OPEN_SITE { 0 } else { 1 }
+            if host < p.info.hosts.len() { Mac.site(p.info.hosts[host]) }
+        }
+        return
+    }
     if code == DASHBOARD {
+        if a.page == .Project {
+            let project = a.pages.catalog.projects[a.pages.selected]
+            Mac.link("https://dash.cloudflare.com/${a.profile.accounts[project.owner].id}/pages/view/${project.info.name}")
+            return
+        }
         let i = if opening_worker(a) { a.owner } else if !a.snapshot.worker.is_empty() { a.snapshot.owner } else { scoped_index(a) }
         let id = if i < a.profile.accounts.len() { a.profile.accounts[i].id.clone() } else { a.profile.account.clone() }
         Mac.link("https://dash.cloudflare.com/${id}/workers-and-pages")
@@ -535,6 +621,10 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
     if code == TOKENS || code == GUIDE { Mac.guide(if code == TOKENS { 1 } else { 0 }); return }
     if code == MANAGE_TOKENS { Mac.link("https://dash.cloudflare.com/profile/api-tokens"); return }
     if code == OPTIONS { settings(mut a); return }
+    if pages_screen(a) || (a.page == .Overview && both_products(a) && (code == PROJECT_LIST || (code >= PROJECT && code < PROJECT + 6))) {
+        handle_pages(mut a, code, now)
+        return
+    }
     if code == CANCEL_EDIT && a.page == .Connect { cancel_edit(mut a); return }
     if code == BACK {
         let opening = opening_worker(a)
@@ -552,10 +642,10 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
         if a.page == .Connect {
             Mac.clear()
             Mac.appearance(a.profile.appearance)
-            a.page = if a.snapshot.worker.is_empty() { .Overview } else { .Details }
+            a.page = if a.snapshot.worker.is_empty() { home_page(a.profile) } else { .Details }
             a.use_field = 0
             if access_needed(a) && !combined(a) { a.error = http_error(-1) }
-            else if a.snapshot.now == 0 { reload(mut a, now) }
+            else if dashboard_missing(a) { reload(mut a, now) }
             return
         }
         if a.page == .All || a.page == .History { a.page = .Overview; a.offset = 0; return }
@@ -587,13 +677,13 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
     // The range selector remains interactive while a read is in flight.
     // Mac.cancel invalidates both the request and any queued response.
     if code >= RANGE && code <= RANGE + ONE_WEEK &&
-        (a.page == .Overview || a.page == .Details || opening_worker(a)) && a.snapshot.now > 0 {
+        (a.page == .Overview || a.page == .Details || opening_worker(a)) && (a.snapshot.now > 0 || both_products(a)) {
         let range = code - RANGE
-        if range == displayed_range(a) && a.error.is_empty() { return }
+        if range == displayed_range(a) && a.error.is_empty() && (!both_products(a) || a.pages.error.is_empty()) { return }
         let name = if opening_worker(a) { a.pending.worker.clone() } else { a.snapshot.worker.clone() }
         if a.busy {
             cancel_read(mut a)
-            if range == a.snapshot.range && name == a.snapshot.worker { return }
+            if range == a.snapshot.range && name == a.snapshot.worker && !both_products(a) { a.dashboard_range = range; return }
         }
         if !a.from_list { a.offset = 0 }
         a.group_offset = 0
@@ -620,9 +710,12 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
             return
         }
         if !a.account_tab && !a.profile.account.is_empty() {
+            if code >= PRODUCT && code <= PRODUCT + 2 { a.draft.dashboard = code - PRODUCT; return }
+            if code == SHOW_FIRST || code == SHOW_FIRST + 1 { a.draft.pages_first = code != SHOW_FIRST; return }
+            if code == CHARTS || code == CHARTS + 1 { a.draft.charts = code != CHARTS; return }
             if code == RESIZE { a.resizing = !a.resizing; return }
-            if a.resizing && code >= SIZE_STOP && code <= SIZE_STOP + 4 {
-                a.draft.window_percent = 60 + (code - SIZE_STOP) * 20
+            if a.resizing && code >= SIZE_STOP && code <= SIZE_STOP + 9 {
+                a.draft.window_percent = 60 + (code - SIZE_STOP) * 10
                 return
             }
         }
@@ -639,7 +732,11 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
         if code == DISCONNECT { a.page = .Confirm; a.error = "" }
         if code == WATCH || code == WATCH + 1 { a.draft.watch = code == WATCH + 1 }
         if code >= INTERVAL && code <= INTERVAL + 3 { a.draft.refresh = code - INTERVAL }
-        if code >= DISPLAY && code <= DISPLAY + 3 { a.draft.display = code - DISPLAY }
+        if code >= DISPLAY && code <= DISPLAY + 5 {
+            let menu = menu_options(a)
+            let index = (code - DISPLAY).to_u64()
+            if index < menu.len() { a.draft.display = menu[index] }
+        }
         return
     }
     if code == LIST {
@@ -666,8 +763,10 @@ fn handle(mut a: App, code: i32, now: i64) needs { Mac } {
         else if a.profile.watch { Mac.poll() }
     }
     if code == REFRESH || code == TICK || code == OPENED {
-        if code == OPENED && (cadence(a.profile.refresh) == 0 || now - a.snapshot.now < 60) { return }
-        if code == TICK && now - a.snapshot.now < 45 { return }
+        let updated = if both_products(a) && a.snapshot.worker.is_empty() { std.num.min(a.snapshot.now, a.pages.catalog.now) }
+            else { a.snapshot.now }
+        if code == OPENED && (cadence(a.profile.refresh) == 0 || now - updated < 60) { return }
+        if code == TICK && now - updated < 45 { return }
         reload(mut a, now)
     } else if code >= TAB && code < TAB + 4 {
         a.tab = code - TAB

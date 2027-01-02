@@ -1,0 +1,197 @@
+namespace cloudy
+
+// Each product has its own units, access state and clock. Keep the same
+// time picker for Both without ever adding Pages views to Worker requests.
+priv fn dashboard_footer(a: App, now: i64, y: i32) needs { Mac } {
+    Mac.shape(0, y, 400, 44, 0, 19)
+    line(y)
+    let s = a.pages.catalog
+    let issue = !page_message(a).is_empty() || (both_products(a) && (!a.error.is_empty() || incomplete(a)))
+    let status = if a.busy { "Refreshing…" } else if s.now == 0 { "Refresh needed" }
+        else if combined(a) && s.included < a.accounts.len() { "Pages from ${s.included} of ${a.accounts.len()} accounts" }
+        else if now - s.now >= 60 { "Updated ${ago(now, s.now)} ago" }
+        else if combined(a) { "${s.included} accounts updated" } else { "Updated just now" }
+    if show_update(a) { update_button(a, 22, y + 8) }
+    else {
+        Mac.shape(22, y + 19, 6, 6, 3, if issue { 17 } else { 3 })
+        text(status, 36, y + 14, 198, 12, 0, 1)
+    }
+    if multiple(a) { Mac.link_button("Manage accounts", "chevron-right", 236, y + 8, 149, 0, MANAGE) }
+    else { Mac.link_button("Cloudflare", "external-link", 261, y + 8, 124, 0, DASHBOARD) }
+}
+
+priv fn dashboard_chart(points: Vec<f64>, stamp: i64, range: i32, y: i32, height: i32, metric: i32) needs { Mac } {
+    if points.is_empty() {
+        Mac.shape(22, y, 356, height, 8, 19)
+        center(if metric == 6 { "Page views chart unavailable" } else { "No activity recorded" }, y + height / 2 - 8, 12, 0, 1)
+        return
+    }
+    Mac.plot(points, 18, y, 364, height, first_slot(stamp, range), bucket(range))
+    if metric == 6 { Mac.plot_metric(6) }
+    time_labels(22, 356, y + height + 4, range, 10)
+}
+
+priv fn dashboard_number(label: str, value: str, index: i32, y: i32) needs { Mac } {
+    let x = match index { 0 => 22, 1 => 167, _ => 276 }
+    let width = match index { 0 => 122, 1 => 88, _ => 102 }
+    if index > 0 { Mac.shape(x - 17, y, 1, 42, 0, 8) }
+    text(label, x, y, width, 12, 0, 1)
+    text(value, x, y + 19, width, if value.len() > 8 { 15 } else { 18 }, 3, 0)
+}
+
+fn pages_dashboard(a: App, now: i64) needs { Mac } {
+    let s = a.pages.catalog
+    let note = note_space(a, 400)
+    if s.projects.is_empty() { pages_empty(a, 400, 99 + note); return }
+    let totals = page_totals(s)
+    let loading = page_loading(a)
+    let notice = !page_message(a).is_empty()
+    let y = 100 + note + flag(notice) * 41
+    let functions = y + 117 + flag(a.profile.charts) * 103
+    let top = functions + 111
+    let count = std.num.min<u64>(4, s.projects.len())
+    let bottom = std.num.max(dashboard_height(a) - 44, top + 77 + count.to_i32() * 50)
+    Mac.begin(bottom + 44, 12)
+    header(a)
+    release_note(a, 400, 99)
+    if notice { pages_notice(a, 400, 22, y - 41) }
+    text("Web Analytics", 22, y + 5, 174, 15, 1, 0)
+    Mac.segment("30m|1h|24h|7d", 214, y, 164, pages_time(a), RANGE)
+    if loading {
+        Mac.shape(22, y + 45, 117, 30, 6, 7)
+        Mac.shape(288, y + 53, 90, 22, 6, 7)
+    } else {
+        let views = page_value(totals.web, false, 204)
+        text(views, 22, y + 38, 207, if views.len() > 8 { 29 } else { 35 }, 4, 0)
+        right(page_value(totals.web, true, 138), 230, y + 48, 148, 24, 4, 0)
+    }
+    text("page views", 22, y + 83, 150, 12, 0, 1)
+    right("visits", 218, y + 83, 160, 12, 0, 1)
+    if a.profile.charts {
+        if loading { Mac.shape(22, y + 113, 356, 74, 8, 7) }
+        else if !totals.web.available {
+            Mac.shape(22, y + 113, 356, 81, 8, 19)
+            center("No page views recorded for this period", y + 128, 13, 1, 0)
+            if s.range != ONE_WEEK {
+                Mac.button("Show 7 days", 57, y + 151, 108, 28, 3, RANGE + ONE_WEEK)
+                Mac.shape(177, y + 157, 1, 16, 0, 8)
+            }
+            Mac.link_button("Check Web Analytics", "external-link", if s.range == ONE_WEEK { 111 } else { 181 }, y + 151, 174, 0, WEB_SETTINGS)
+        } else { dashboard_chart(s.views, s.now, s.range, y + 112, 76, 6) }
+    }
+    line(functions)
+    text("Functions", 22, functions + 18, 164, 15, 1, 0)
+    right("Production", 213, functions + 20, 165, 12, 0, 1)
+    dashboard_number("Requests", if loading { "—" } else { page_value(totals.calls, false, 115) }, 0, functions + 51)
+    dashboard_number("Errors", if loading { "—" } else { page_value(totals.calls, true, 85) }, 1, functions + 51)
+    dashboard_number("Error rate", if loading { "—" } else { percent(totals.calls.other, totals.calls.count) }, 2, functions + 51)
+    line(top)
+    text("Top projects", 22, top + 18, 165, 15, 1, 0)
+    Mac.link_button(if s.projects.len() == 1 { "All projects" } else { "View all ${s.projects.len()}" }, "chevron-right", 250, top + 12, 135, 0, action(a, PROJECT_LIST))
+    project_columns(400, top + 52)
+    for i in 0..count { project_row(a, i, i, 400, top + 72 + i.to_i32() * 50, now) }
+    dashboard_footer(a, now, bottom)
+}
+
+priv fn summary_row(a: App, pages: bool, i: u64, y: i32) needs { Mac } {
+    let name = if pages { a.pages.catalog.projects[i].info.name.clone() } else { a.snapshot.workers[i].name.clone() }
+    let owner = if pages { a.pages.catalog.projects[i].owner } else { a.snapshot.workers[i].owner }
+    let value = if pages { page_value(a.pages.catalog.projects[i].web, false, 80) }
+        else { quantity(a.snapshot.workers[i].stats.requests) }
+    let left = if multiple(a) { 35 } else { 22 }
+    let info = if multiple(a) { owner_name(a, owner) } else { "" }
+    let state = if pages && a.profile.watch { page_status(a.pages.catalog.projects[i].info.latest) } else { "" }
+    if multiple(a) { Mac.shape(22, y + 15, 6, 6, 3, owner_color(owner)) }
+    let sub = if !state.is_empty() && state != "Deployed" { state } else { info.clone() }
+    text(name, left, y + 9, if sub.is_empty() { 236 } else { 148 }, 13, 1, 0)
+    text(sub, 188, y + 10, 84, 11, 0, if sub == "Failed" { 4 } else { 1 })
+    right(value, 273, y + 9, 85, 12, 3, 0)
+    Mac.symbol("chevron-right", "", 357, y + 4, 12, 13, 0)
+    let code = if pages { PROJECT } else { WORKER }
+    Mac.button("View $name · $info", 15, y, 370, 36, 5, action(a, code + i.to_i32()))
+}
+
+priv fn product_ready(a: App, pages: bool) -> bool {
+    if pages { !a.pages.catalog.projects.is_empty() && a.pages.catalog.range == a.dashboard_range }
+    else { a.snapshot.now > 0 && a.snapshot.range == a.dashboard_range }
+}
+
+// The two sections keep their places while either product is loading.
+priv fn product_height(a: App) -> i32 { (dashboard_height(a) - 186) / 2 }
+
+priv fn product_panel(a: App, pages: bool, y: i32) needs { Mac } {
+    let s = a.pages.catalog
+    let workers = a.snapshot
+    let name = if pages { "Pages" } else { "Workers" }
+    let n = if pages { s.projects.len() } else { workers.workers.len() }
+    let range = a.dashboard_range
+    line(y)
+    Mac.symbol(if pages { "window" } else { "cloudflareworkers" }, "", 18, y + 11, 20, 10, 0)
+    text(name, 51, y + 15, 132, 16, 1, 0)
+    if !product_ready(a, pages) {
+        let hint = if a.busy { "Loading $name…" } else if !pages { "Worker data unavailable" }
+            else if a.pages.denied { "Allow access to Pages" }
+            else if !a.pages.error.is_empty() { a.pages.error.clone() }
+            else if s.now == 0 || s.range != range { "Pages data unavailable" } else { "No Pages projects in this account" }
+        let middle = y + (product_height(a) - 131) / 2
+        text(hint, 22, middle + 51, 356, 13, 1, 1)
+        if !a.busy {
+            if pages && a.pages.denied { Mac.link_button("Token guide", "book-open", 15, middle + 79, 122, 1, GUIDE) }
+            else if pages && a.pages.error.is_empty() && s.now > 0 && s.range == range { Mac.link_button("Create project", "external-link", 15, middle + 79, 152, 1, NEW_PROJECT) }
+            else { Mac.button("Try again", 15, middle + 79, 79, 28, 3, REFRESH) }
+        }
+        return
+    }
+    if n != 0 {
+        let count = if pages { "$n" } else { worker_count(workers) }
+        Mac.link_button(if n == 1 { if pages { "All projects" } else { "All Workers" } } else { "View all $count" }, "chevron-right", 249, y + 11, 136, 0, action(a, if pages { PROJECT_LIST } else { LIST }))
+    }
+    if pages {
+        let t = page_totals(s)
+        dashboard_number("Page views", page_value(t.web, false, 116), 0, y + 50)
+        dashboard_number("Visits", page_value(t.web, true, 82), 1, y + 50)
+        dashboard_number("Fn. requests", page_value(t.calls, false, 102), 2, y + 50)
+        if a.profile.charts {
+            if t.web.available { dashboard_chart(s.views, s.now, range, y + 104, 53, 6) }
+            else {
+                Mac.shape(22, y + 104, 356, 53, 8, 19)
+                center("No page views recorded", y + 122, 12, 0, 1)
+            }
+        }
+    } else {
+        let m = workers.stats
+        dashboard_number("Requests", quantity(m.requests), 0, y + 50)
+        dashboard_number("Error rate", percent(m.errors, m.requests), 1, y + 50)
+        if combined(a) { dashboard_number("Errors", quantity(m.errors), 2, y + 50) }
+        else { dashboard_number("CPU p99", ms(m.p99, m.requests), 2, y + 50) }
+        if a.profile.charts { dashboard_chart(workers.points, workers.now, range, y + 104, 53, 0) }
+    }
+    let top = y + 103 + flag(a.profile.charts) * 85
+    text(if pages { "Top projects" } else { "Top Workers" }, 22, top, 152, 11, 0, 1)
+    right(if pages { "Page views" } else { "Requests" }, 245, top, 113, 11, 0, 1)
+    if n == 0 { center("No Worker traffic in this period", top + 32, 12, 0, 1) }
+    for i in 0..std.num.min<u64>(2, n) { summary_row(a, pages, i, top + 17 + i.to_i32() * 36) }
+}
+
+fn both_dashboard(a: App, now: i64) needs { Mac } {
+    let first = a.profile.pages_first
+    let start = 100 + note_space(a, 400)
+    let worker_warning = !a.error.is_empty() || (incomplete(a) && a.snapshot.now > 0)
+    let pages_warning = !page_message(a).is_empty() && a.pages.catalog.now > 0
+    let y = start + 42 + flag(pages_warning) * 40 + flag(worker_warning) * 40
+    let next = y + product_height(a)
+    let bottom = y + dashboard_height(a) - 186
+    Mac.begin(bottom + 44, 13)
+    header(a)
+    release_note(a, 400, 99)
+    text("Activity", 22, start + 5, 140, 15, 1, 0)
+    Mac.segment("30m|1h|24h|7d", 214, start, 164, a.dashboard_range, RANGE)
+    if pages_warning { pages_notice(a, 400, 22, start + 36) }
+    if worker_warning {
+        if a.error.is_empty() { partial_notice(a, 400, y - 37) }
+        else { text(a.error, 22, y - 31, 356, 12, 1, 4) }
+    }
+    product_panel(a, first, y)
+    product_panel(a, !first, next)
+    dashboard_footer(a, now, bottom)
+}

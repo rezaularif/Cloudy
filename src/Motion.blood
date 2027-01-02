@@ -1,0 +1,29 @@
+namespace cloudy
+
+// Positions are measured in segments, so the same transition works at every
+// window size. A second click starts from the visible fractional position.
+@export("cloudy_slide_duration")
+pub fn slide_duration(origin: f64, target: f64) -> f64 {
+    let distance = if target >= origin { target - origin } else { origin - target }
+    if distance == 0.0 { return 0.0 }
+    std.num.min(0.24, 0.16 + 0.06 * distance)
+}
+
+@export("cloudy_slide_position")
+pub fn slide_position(origin: f64, target: f64, progress: f64) -> f64 {
+    if progress <= 0.0 || origin == target { return origin }
+    if progress >= 1.0 { return target }
+    // Invert the time coordinate of cubic-bezier(.32, 0, .16, 1).
+    // Its x coordinate is strictly increasing. Bisection stays inside the
+    // segment even during a reversal or after the system skips frames.
+    let lo = 0.0
+    let hi = 1.0
+    for _ in 0..16 {
+        let t = (lo + hi) * 0.5
+        let x = t * (0.96 + t * (1.48 * t - 1.44))
+        if x < progress { lo = t } else { hi = t }
+    }
+    let t = (lo + hi) * 0.5
+    let eased = t * t * (3.0 - 2.0 * t)
+    origin + (target - origin) * eased
+}

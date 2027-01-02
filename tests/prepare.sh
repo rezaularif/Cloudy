@@ -23,6 +23,29 @@ case "$workload" in
     fn capture(name: [u8]) = "cloudy_capture";
 ' "$out/src/Mac.blood"
         ;;
+    Profile)
+        # Draw into the production Retina surface offscreen, without presenting
+        # a window, launching the updater or reading the user's preferences.
+        cat >> "$out/macos/Bridge.m" <<'EOF'
+void cloudy_profile_canvas(int count) { @autoreleasepool {
+    static NSPanel *window;
+    if(!window){
+        window=[[NSPanel alloc] initWithContentRect:root.frame styleMask:NSWindowStyleMaskBorderless
+            backing:NSBackingStoreBuffered defer:YES];
+        window.contentView=root;
+        root.wantsLayer=YES;
+    }
+    [window setContentSize:root.frame.size];
+    for(int i=0;i<count;i++) @autoreleasepool {
+        [root updateLayer];
+        if(!root.layer.contents)abort();
+    }
+}}
+EOF
+        sed -i '' '/^extern service Mac {/a\
+    fn profile_canvas(count: i32) = "cloudy_profile_canvas";
+' "$out/src/Mac.blood"
+        ;;
     Measure)
         # Keep only the measurement panel open if another app takes focus.
         # The status item still exercises the actual dismissal path.
